@@ -63,7 +63,7 @@ export function makeHarness() {
   };
 
   /** Sign up, verify and log in. Returns tokens and ids. */
-  async function newUser(email: string, username: string, password = "password123", name = "Alice Test") {
+  async function newUser(email: string, username: string, password = "Sturdy-Pass-123", name = "Alice Test") {
     expect((await api("/normal-signup", { email, username, name, password })).status).toBe(202);
     expect((await api("/email-verification", { token: lastToken(email), password })).status).toBe(200);
     const login = await api("/login", { identifier: email, password });

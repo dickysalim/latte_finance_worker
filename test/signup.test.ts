@@ -6,7 +6,7 @@ import { makeHarness } from "./flow";
 const { h, api, lastToken, newUser, newHouseholdUser, seedInvite, deps } = makeHarness();
 const email = (n: string) => `${n}-${crypto.randomUUID().slice(0, 8)}@example.com`;
 const uname = (n: string) => `${n}${crypto.randomUUID().slice(0, 6)}`;
-const body = (over: object = {}) => ({ email: email("a"), username: uname("alice"), name: "Alice", password: "password123", ...over });
+const body = (over: object = {}) => ({ email: email("a"), username: uname("alice"), name: "Alice", password: "Sturdy-Pass-123", ...over });
 
 describe("request rules", () => {
   it("not JSON is 400, over 16 KB is 413", async () => {
@@ -101,12 +101,12 @@ describe("/normal-signup", () => {
     const first = lastToken(b.email);
     const id = (await row("SELECT id FROM tenant_user WHERE email = ?", b.email))!.id;
     const oldHash = (await row("SELECT password_hash h FROM tenant_user_login WHERE user_id = ?", id))!.h;
-    await api("/normal-signup", { ...b, username: uname("newname"), password: "another-pass-1" });
+    await api("/normal-signup", { ...b, username: uname("newname"), password: "Another-Pass-1" });
     expect((await rows("SELECT id FROM tenant_user WHERE email = ?", b.email)).length).toBe(1);
     expect((await row("SELECT id FROM tenant_user WHERE email = ?", b.email))!.id).toBe(id);
     expect((await row("SELECT password_hash h FROM tenant_user_login WHERE user_id = ?", id))!.h).not.toBe(oldHash);
-    expect((await api("/email-verification", { token: first, password: "another-pass-1" })).json.error.code).toBe("link_invalid");
-    expect((await api("/email-verification", { token: lastToken(b.email), password: "another-pass-1" })).status).toBe(200);
+    expect((await api("/email-verification", { token: first, password: "Another-Pass-1" })).json.error.code).toBe("link_invalid");
+    expect((await api("/email-verification", { token: lastToken(b.email), password: "Another-Pass-1" })).status).toBe(200);
   });
 
   it("a failed email send does not undo the rows", async () => {
@@ -213,7 +213,7 @@ describe("/invite-signup", () => {
     const invitee = email("bob");
     const inv = await seedInvite(owner.household, owner.id, invitee);
     const sent = h.sent.length;
-    const r = await api("/invite-signup", { token: inv.token, username: uname("bob"), name: "Bob", password: "password123" });
+    const r = await api("/invite-signup", { token: inv.token, username: uname("bob"), name: "Bob", password: "Sturdy-Pass-123" });
     expect([r.status, r.json.household_id]).toEqual([201, owner.household]);
     const u = await row("SELECT * FROM tenant_user WHERE email = ?", invitee);
     expect(u).toMatchObject({ household_id: owner.household });
@@ -225,18 +225,18 @@ describe("/invite-signup", () => {
     expect((await row("SELECT status FROM tenant_user_invite WHERE id = ?", inv.id))!.status).toBe("accepted");
     expect(await row("SELECT 1 FROM tenant_household_member WHERE household_id = ? AND user_id = ?", owner.household, u.id)).not.toBeNull();
     expect(h.sent.length).toBe(sent);
-    expect(JSON.parse(atob((await api("/login", { identifier: invitee, password: "password123" })).json.access_token.split(".")[1]!)).hid).toBe(owner.household);
+    expect(JSON.parse(atob((await api("/login", { identifier: invitee, password: "Sturdy-Pass-123" })).json.access_token.split(".")[1]!)).hid).toBe(owner.household);
   });
   it("same link twice: the second is invite_invalid", async () => {
     const owner = await newHouseholdUser(email("o"), uname("owner"));
     const inv = await seedInvite(owner.household, owner.id, email("x"));
-    const b = { token: inv.token, username: uname("x"), name: "X", password: "password123" };
+    const b = { token: inv.token, username: uname("x"), name: "Xan", password: "Sturdy-Pass-123" };
     expect((await api("/invite-signup", b)).status).toBe(201);
     expect((await api("/invite-signup", { ...b, username: uname("y") })).json.error.code).toBe("invite_invalid");
   });
   it("unknown token, expired invite, verified email, taken username, bad fields", async () => {
     const owner = await newHouseholdUser(email("o"), uname("owner"));
-    const good = { username: uname("z"), name: "Z", password: "password123" };
+    const good = { username: uname("z"), name: "Zed", password: "Sturdy-Pass-123" };
     expect((await api("/invite-signup", { token: "nope", ...good })).json.error.code).toBe("invite_invalid");
     const old = await seedInvite(owner.household, owner.id, email("old"), Math.floor(Date.now() / 1000) - 90000);
     expect((await api("/invite-signup", { token: old.token, ...good })).json.error.code).toBe("invite_expired");
@@ -255,9 +255,9 @@ describe("/invite-signup", () => {
     await api("/normal-signup", pending);
     const id = (await row("SELECT id FROM tenant_user WHERE email = ?", pending.email))!.id;
     const inv = await seedInvite(owner.household, owner.id, pending.email);
-    const r = await api("/invite-signup", { token: inv.token, username: uname("neu"), name: "Neu", password: "password456" });
+    const r = await api("/invite-signup", { token: inv.token, username: uname("neu"), name: "Neu", password: "Other-Pass-456" });
     expect([r.status, r.json.user_id]).toEqual([201, id]);
-    expect((await api("/login", { identifier: pending.email, password: "password456" })).status).toBe(200);
-    expect((await api("/email-verification", { token: lastToken(pending.email), password: "password456" })).json.error.code).toBe("link_invalid");
+    expect((await api("/login", { identifier: pending.email, password: "Other-Pass-456" })).status).toBe(200);
+    expect((await api("/email-verification", { token: lastToken(pending.email), password: "Other-Pass-456" })).json.error.code).toBe("link_invalid");
   });
 });

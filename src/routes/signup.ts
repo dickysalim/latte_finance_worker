@@ -8,7 +8,7 @@ import {
   assertUsernameFree, closeLinksStmt, getPasswordHash, getUserByEmail, getUserById, insertVerificationStmt,
   releaseUsernameStmt, runBatch, DAY,
 } from "../lib/accounts";
-import { clean, emailError, failOnFields, nameError, passwordError, requiredString, usernameError } from "../lib/validate";
+import { clean, cleanName, emailError, failOnFields, nameError, passwordError, requiredString, usernameError } from "../lib/validate";
 import { newHouseholdStmts } from "../lib/household";
 import { sendAlreadyRegisteredEmail, sendVerificationEmail } from "../lib/mail";
 
@@ -26,12 +26,12 @@ signup.post("/normal-signup", async (c) => {
 
   const email = clean(body.email);
   const username = clean(body.username);
-  const name = clean(body.name);
+  const name = cleanName(body.name);
   failOnFields({
     email: emailError(email),
     username: usernameError(username),
     name: nameError(name),
-    password: passwordError(body.password),
+    password: passwordError(body.password, username),
   });
   const password = body.password as string;
   const now = deps.now();
@@ -256,12 +256,12 @@ signup.post("/invite-signup", async (c) => {
   await limit(c, `invite-signup:${clientIp(c)}`, 20);
 
   const username = clean(body.username);
-  const name = clean(body.name);
+  const name = cleanName(body.name);
   failOnFields({
     token: requiredString(body.token, "Token is required"),
     username: usernameError(username),
     name: nameError(name),
-    password: passwordError(body.password),
+    password: passwordError(body.password, username),
   });
   const now = deps.now();
   const invite = await db

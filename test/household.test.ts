@@ -11,15 +11,15 @@ describe("the household every account gets", () => {
   it("a verified sign-up has household, member, owner, home, setting and the starter list; the login token carries it", async () => {
     const e = email("f");
     const un = uname("first");
-    await api("/normal-signup", { email: e, username: un, name: "Alice Test", password: "password123" });
+    await api("/normal-signup", { email: e, username: un, name: "Alice Test", password: "Sturdy-Pass-123" });
     // Nothing yet: the account is not verified.
     expect(await row("SELECT household_id FROM tenant_user WHERE email = ?", e)).toEqual({ household_id: null });
     expect((await row("SELECT COUNT(*) n FROM tenant_household"))!.n).toBe((await row("SELECT COUNT(*) n FROM tenant_household_member"))!.n);
-    expect((await api("/email-verification", { token: deps_lastToken(e), password: "password123" })).status).toBe(200);
+    expect((await api("/email-verification", { token: deps_lastToken(e), password: "Sturdy-Pass-123" })).status).toBe(200);
     const u = (await row<{ id: string; household_id: string; home_household_id: string }>("SELECT id, household_id, home_household_id FROM tenant_user WHERE email = ?", e))!;
     const hid = u.household_id;
     expect(u.home_household_id).toBe(hid);
-    const login = await api("/login", { identifier: e, password: "password123" });
+    const login = await api("/login", { identifier: e, password: "Sturdy-Pass-123" });
     expect(decode(login.json.access_token)).toMatchObject({ sub: u.id, hid });
     expect(login.json.household_needed).toBeUndefined();
     expect((await row("SELECT owner_id o FROM tenant_household WHERE id = ?", hid))!.o).toBe(u.id);

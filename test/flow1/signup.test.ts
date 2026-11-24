@@ -7,7 +7,7 @@ const { h, api, lastToken, newUser } = makeHarness();
 const email = (n: string) => `${n}-${crypto.randomUUID().slice(0, 8)}@example.com`;
 const uname = (n: string) => `${n}${crypto.randomUUID().slice(0, 6)}`;
 const code = (r: { json: any }) => r.json?.error?.code;
-const signup = (e: string, u: string, extra: object = {}) => api("/normal-signup", { email: e, username: u, name: "Alice Test", password: "password123", ...extra });
+const signup = (e: string, u: string, extra: object = {}) => api("/normal-signup", { email: e, username: u, name: "Alice Test", password: "Sturdy-Pass-123", ...extra });
 const snapshot = async () =>
   JSON.stringify([
     await rows("SELECT * FROM tenant_user ORDER BY id"),
@@ -71,19 +71,19 @@ describe("F1-6 verification and F1-53 release", () => {
     const bad = await api("/email-verification", { token: tok, password: "wrong-password" });
     expect([bad.status, code(bad)]).toEqual([403, "wrong_password"]);
     expect((await row("SELECT used_at u FROM tenant_user_email_verification WHERE user_id = (SELECT id FROM tenant_user WHERE email = ?)", e))!.u).toBeNull();
-    expect((await api("/email-verification", { token: tok, password: "password123" })).status).toBe(200);
+    expect((await api("/email-verification", { token: tok, password: "Sturdy-Pass-123" })).status).toBe(200);
   });
 
   it("F1-6.08 link 24 h edge: 24 h minus 2 s works, 24 h plus 2 s is link_expired", async () => {
     const a = email("e1");
     await signup(a, uname("e1"));
     h.offset = 86400 - 2;
-    expect((await api("/email-verification", { token: lastToken(a), password: "password123" })).status).toBe(200);
+    expect((await api("/email-verification", { token: lastToken(a), password: "Sturdy-Pass-123" })).status).toBe(200);
     const b = email("e2");
     h.offset = 0;
     await signup(b, uname("e2"));
     h.offset = 86400 + 2;
-    const r = await api("/email-verification", { token: lastToken(b), password: "password123" });
+    const r = await api("/email-verification", { token: lastToken(b), password: "Sturdy-Pass-123" });
     h.offset = 0;
     expect([r.status, code(r)]).toEqual([409, "link_expired"]);
   });
@@ -92,7 +92,7 @@ describe("F1-6 verification and F1-53 release", () => {
     const e = email("race");
     await signup(e, uname("race"));
     const t = lastToken(e);
-    const [x, y] = await Promise.all([api("/email-verification", { token: t, password: "password123" }), api("/email-verification", { token: t, password: "password123" })]);
+    const [x, y] = await Promise.all([api("/email-verification", { token: t, password: "Sturdy-Pass-123" }), api("/email-verification", { token: t, password: "Sturdy-Pass-123" })]);
     expect([x.status, y.status].sort()).toEqual([200, 409]);
     expect(code(x.status === 409 ? x : y)).toBe("link_invalid");
   });
@@ -110,9 +110,9 @@ describe("F1-6 verification and F1-53 release", () => {
     expect(m.status).toBe(202);
     const old = await row("SELECT username u FROM tenant_user WHERE email = ?", e);
     expect(old!.u).toBeNull();
-    const l = await api("/login", { identifier: e, password: "password123" });
+    const l = await api("/login", { identifier: e, password: "Sturdy-Pass-123" });
     expect([l.status, code(l)]).toEqual([403, "signup_abandoned"]);
-    const v = await api("/email-verification", { token: tok, password: "password123" });
+    const v = await api("/email-verification", { token: tok, password: "Sturdy-Pass-123" });
     expect(code(v)).toBe(v.status === 409 ? "link_expired" : "signup_abandoned");
   });
 });
@@ -122,7 +122,7 @@ describe("F1-5 /login", () => {
     const e = email("ab");
     await signup(e, uname("ab"));
     await run("UPDATE tenant_user SET username = NULL WHERE email = ?", e);
-    const r = await api("/login", { identifier: e, password: "password123" });
+    const r = await api("/login", { identifier: e, password: "Sturdy-Pass-123" });
     expect([r.status, code(r)]).toEqual([403, "signup_abandoned"]);
     const w = await api("/login", { identifier: e, password: "bad-password" });
     expect([w.status, code(w)]).toEqual([401, "invalid_credentials"]);

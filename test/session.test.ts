@@ -48,15 +48,15 @@ describe("/login", () => {
   it("wrong user and wrong password give the same 401", async () => {
     const u = await newUser(email("w"), uname("wrong"));
     const a = await api("/login", { identifier: u.email, password: "bad-password" });
-    const b = await api("/login", { identifier: "ghost@example.com", password: "password123" });
+    const b = await api("/login", { identifier: "ghost@example.com", password: "Sturdy-Pass-123" });
     expect([a.status, a.json]).toEqual([401, b.json && { error: { code: "invalid_credentials", message: "Wrong email, username or password" } }]);
     expect(b.json).toEqual(a.json);
   });
   it("after the password: deactivated, abandoned, not verified", async () => {
-    const pw = "password123";
+    const pw = "Sturdy-Pass-123";
     const mk = async (patch: string) => {
       const e = email("s");
-      await api("/normal-signup", { email: e, username: uname("st"), name: "S", password: pw });
+      await api("/normal-signup", { email: e, username: uname("st"), name: "Sam", password: pw });
       if (patch) await run(`UPDATE tenant_user SET ${patch} WHERE email = ?`, e);
       return e;
     };
@@ -214,7 +214,7 @@ describe("Google", () => {
   });
   it("takes over an unverified account: same id, Google login added, password login removed, links closed", async () => {
     const e = email("tk");
-    await api("/normal-signup", { email: e, username: uname("squat"), name: "Squatter", password: "password123" });
+    await api("/normal-signup", { email: e, username: uname("squat"), name: "Squatter", password: "Sturdy-Pass-123" });
     const id = (await row("SELECT id FROM tenant_user WHERE email = ?", e))!.id;
     h.google.set("t4", g("sub-4", { email: e }));
     const r = await signup("t4");
@@ -222,7 +222,7 @@ describe("Google", () => {
     expect(await row("SELECT username, email_verified_at v, name FROM tenant_user WHERE id = ?", id)).toMatchObject({ username: null, name: "gina google" });
     expect((await rows("SELECT provider FROM tenant_user_login WHERE user_id = ?", id)).map((x) => x.provider)).toEqual(["google"]);
     expect((await api("/email-verification", { token: lastToken(e) })).json.error.code).toBe("link_invalid");
-    expect((await api("/login", { identifier: e, password: "password123" })).json.error.code).toBe("invalid_credentials");
+    expect((await api("/login", { identifier: e, password: "Sturdy-Pass-123" })).json.error.code).toBe("invalid_credentials");
   });
   it("google-login: unknown account 404, deactivated 403", async () => {
     h.google.set("u1", g("sub-unknown"));
@@ -242,14 +242,14 @@ describe("Google", () => {
     const bad = await api("/complete-profile", { username: "a", name: "", password: "x" }, { token });
     expect(Object.keys(bad.json.error.fields).sort()).toEqual(["name", "password", "username"]);
     const un = uname("gina");
-    expect((await api("/complete-profile", { username: ` ${un.toUpperCase()}`, name: " Gina G ", password: "password123" }, { token })).status).toBe(200);
+    expect((await api("/complete-profile", { username: ` ${un.toUpperCase()}`, name: " Gina G ", password: "Sturdy-Pass-123" }, { token })).status).toBe(200);
     const u = await row("SELECT * FROM tenant_user WHERE email = ?", p.email);
     expect(u).toMatchObject({ username: un, name: "gina g" });
     expect((await rows("SELECT provider FROM tenant_user_login WHERE user_id = ? ORDER BY provider", u.id)).map((x) => x.provider)).toEqual(["google", "password"]);
     expect((await row("SELECT provider_user_id p FROM tenant_user_login WHERE user_id = ? AND provider = 'google'", u.id))!.p).toBe("sub-6");
-    const again = await api("/complete-profile", { username: uname("zz"), name: "Z", password: "password123" }, { token });
+    const again = await api("/complete-profile", { username: uname("zz"), name: "Zed", password: "Sturdy-Pass-123" }, { token });
     expect([again.status, again.json.error.code]).toEqual([409, "profile_completed"]);
-    expect((await api("/login", { identifier: p.email, password: "password123" })).json.profile_needed).toBe(false);
+    expect((await api("/login", { identifier: p.email, password: "Sturdy-Pass-123" })).json.profile_needed).toBe(false);
   });
   it("/complete-profile: taken username 409; an old unverified holder releases it", async () => {
     const holder = body();
@@ -257,11 +257,11 @@ describe("Google", () => {
     h.google.set("t7", g("sub-7"));
     await signup("t7");
     const token = (await api("/google-login", { id_token: "t7" })).json.access_token;
-    const attempt = { username: holder.username, name: "G", password: "password123" };
+    const attempt = { username: holder.username, name: "Gus", password: "Sturdy-Pass-123" };
     expect((await api("/complete-profile", attempt, { token })).json.error.code).toBe("username_taken");
     await run("UPDATE tenant_user SET created_at = created_at - 90000 WHERE email = ?", holder.email);
     expect((await api("/complete-profile", attempt, { token })).status).toBe(200);
     expect((await row("SELECT username FROM tenant_user WHERE email = ?", holder.email))!.username).toBeNull();
   });
 });
-const body = () => ({ email: email("h"), username: uname("holder"), name: "H", password: "password123" });
+const body = () => ({ email: email("h"), username: uname("holder"), name: "Hal", password: "Sturdy-Pass-123" });

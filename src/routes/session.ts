@@ -5,7 +5,7 @@ import { readBody } from "../lib/body";
 import { ApiError, conflict, mapDbError } from "../lib/errors";
 import { hashPassword, hashToken, newId, verifyPassword } from "../lib/crypto";
 import { assertUsernameFree, getUserById, insertSessionStmt, releaseUsernameStmt, runBatch, type UserRow } from "../lib/accounts";
-import { clean, failOnFields, nameError, passwordError, requiredString, usernameError } from "../lib/validate";
+import { clean, cleanName, failOnFields, nameError, passwordError, requiredString, usernameError } from "../lib/validate";
 import { issueAccessToken, requireAuth } from "../lib/auth";
 
 export const session = new Hono<AppEnv>();
@@ -102,8 +102,8 @@ session.post("/complete-profile", requireAuth, async (c) => {
   if (user.username !== null) throw conflict("profile_completed", "Profile already completed");
 
   const username = clean(body.username);
-  const name = clean(body.name);
-  failOnFields({ username: usernameError(username), name: nameError(name), password: passwordError(body.password) });
+  const name = cleanName(body.name);
+  failOnFields({ username: usernameError(username), name: nameError(name), password: passwordError(body.password, username) });
   const now = deps.now();
   await assertUsernameFree(db, username!, uid, now);
 
