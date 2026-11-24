@@ -9,6 +9,7 @@ import {
   releaseUsernameStmt, runBatch, DAY,
 } from "../lib/accounts";
 import { clean, emailError, failOnFields, nameError, passwordError, requiredString, usernameError } from "../lib/validate";
+import { newHouseholdStmts } from "../lib/household";
 import { sendAlreadyRegisteredEmail, sendVerificationEmail } from "../lib/mail";
 
 export const signup = new Hono<AppEnv>();
@@ -152,6 +153,8 @@ signup.post("/email-verification", async (c) => {
 
   // Both statements carry the guard "the user still holds a username or is verified".
   const holds = "EXISTS (SELECT 1 FROM tenant_user WHERE id = ? AND (username IS NOT NULL OR email_verified_at IS NOT NULL))";
+  // A sign-up becoming verified also gets its own household; an email change does not.
+  const household = user.email_verified_at === null ? newHouseholdStmts(db, user.id, now).stmts : [];
   const results = await runBatch(
     db,
     [
@@ -165,6 +168,7 @@ signup.post("/email-verification", async (c) => {
              AND EXISTS (SELECT 1 FROM tenant_user_email_verification WHERE id = ? AND used_at IS NOT NULL)`,
         )
         .bind(record.email, now, now, user.id, record.id),
+      ...household,
     ],
     (err) => {
       const m = err instanceof Error ? err.message : "";
@@ -239,6 +243,7 @@ signup.post("/google-signup", async (c) => {
           .bind(userId, now, email, now, name, now),
         loginInsert("1 = 1"),
       ];
+  stmts.push(...newHouseholdStmts(db, userId, now).stmts);
   await runBatch(db, stmts, mapDbError);
   return c.json({ user_id: userId, profile_needed: true }, 201);
 });
@@ -284,6 +289,7 @@ signup.post("/invite-signup", async (c) => {
       )
       .bind(newId(), now, userId, userId, passwordHash, now, userId, ...guardBinds);
 
+  const own = newHouseholdStmts(db, userId, now);
   const stmts = [
     releaseUsernameStmt(db, username!, userId, now),
     ...(existing
@@ -307,6 +313,7 @@ signup.post("/invite-signup", async (c) => {
             .bind(userId, now, invite.email, now, username, name, now, invite.id),
           loginInsert(open, invite.id),
         ]),
+    ...own.stmts,
     db
       .prepare(
         `INSERT INTO tenant_household_member (household_id, user_id, created_at)
@@ -315,10 +322,10 @@ signup.post("/invite-signup", async (c) => {
       .bind(invite.household_id, userId, now, invite.id, userId, now),
     db
       .prepare(
-        `UPDATE tenant_user SET household_id = ?, home_household_id = ?, updated_at = ?
-         WHERE id = ? AND household_id IS NULL AND ${open}`,
+        `UPDATE tenant_user SET household_id = ?, updated_at = ?
+         WHERE id = ? AND household_id = ? AND ${open}`,
       )
-      .bind(invite.household_id, invite.household_id, now, userId, invite.id),
+      .bind(invite.household_id, now, userId, own.hid, invite.id),
     db
       .prepare("UPDATE tenant_user_invite SET status = 'accepted', updated_at = ? WHERE id = ? AND status = 'open'")
       .bind(now, invite.id),

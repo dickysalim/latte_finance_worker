@@ -216,13 +216,16 @@ describe("/invite-signup", () => {
     const r = await api("/invite-signup", { token: inv.token, username: uname("bob"), name: "Bob", password: "password123" });
     expect([r.status, r.json.household_id]).toEqual([201, owner.household]);
     const u = await row("SELECT * FROM tenant_user WHERE email = ?", invitee);
-    expect(u).toMatchObject({ household_id: owner.household, home_household_id: owner.household });
+    expect(u).toMatchObject({ household_id: owner.household });
+    expect(u.home_household_id).not.toBeNull();
+    expect(u.home_household_id).not.toBe(owner.household);
+    expect((await row("SELECT owner_id o FROM tenant_household WHERE id = ?", u.home_household_id))!.o).toBe(u.id);
     expect(u.email_verified_at).toBeGreaterThan(0);
     expect(r.json.user_id).toBe(u.id);
     expect((await row("SELECT status FROM tenant_user_invite WHERE id = ?", inv.id))!.status).toBe("accepted");
     expect(await row("SELECT 1 FROM tenant_household_member WHERE household_id = ? AND user_id = ?", owner.household, u.id)).not.toBeNull();
     expect(h.sent.length).toBe(sent);
-    expect((await api("/login", { identifier: invitee, password: "password123" })).json.household_needed).toBe(false);
+    expect(JSON.parse(atob((await api("/login", { identifier: invitee, password: "password123" })).json.access_token.split(".")[1]!)).hid).toBe(owner.household);
   });
   it("same link twice: the second is invite_invalid", async () => {
     const owner = await newHouseholdUser(email("o"), uname("owner"));

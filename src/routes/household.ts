@@ -26,93 +26,6 @@ const invitesFor = (db: D1Database, email: string, currentHousehold: string | nu
     .all<InviteRow>()
     .then((r) => r.results);
 
-/** The name Intl resolves, or null when the worker does not know the time zone. */
-function resolveTimezone(name: string): string | null {
-  try {
-    return new Intl.DateTimeFormat("en-US", { timeZone: name }).resolvedOptions().timeZone;
-  } catch {
-    return null;
-  }
-}
-
-// ------------------------------------------------------------------ /first-login-household
-household.post("/first-login-household", requireAuth, async (c) => {
-  const body = await readBody(c, true);
-  const deps = c.get("deps");
-  const db = c.env.DB;
-  const { uid, sid } = c.get("auth");
-
-  const fields: Record<string, string | null> = { ignore_invites: null, timezone: null };
-  if (body.ignore_invites !== undefined && typeof body.ignore_invites !== "boolean") fields.ignore_invites = "Send true or false";
-  if (body.timezone !== undefined && typeof body.timezone !== "string") fields.timezone = "Unknown time zone";
-  failOnFields(fields);
-
-  const user = (await getUserById(db, uid))!;
-  if (user.household_id !== null) throw conflict("household_already_set", "Household already set");
-  if (user.username === null) throw conflict("profile_needed", "Please complete your profile first");
-
-  let timezone = DEFAULT_TIMEZONE;
-  if (body.timezone !== undefined) {
-    const resolved = resolveTimezone(body.timezone as string);
-    if (!resolved) throw invalid({ timezone: "Unknown time zone" });
-    timezone = resolved;
-  }
-  const now = deps.now();
-  const waiting = await invitesFor(db, user.email, null, now);
-  if (waiting.length > 0 && body.ignore_invites !== true) {
-    throw conflict("invites_waiting", "You have waiting invites", { invites: waiting });
-  }
-
-  const hid = newId();
-  // Every statement carries the guard, so a second tab that runs later saves nothing.
-  const before = "EXISTS (SELECT 1 FROM tenant_user WHERE id = ? AND (household_id IS NULL OR household_id = ?))";
-  const after = "EXISTS (SELECT 1 FROM tenant_user WHERE id = ? AND household_id = ?)";
-  const stmts: D1PreparedStatement[] = [
-    db
-      .prepare(`INSERT INTO tenant_household (id, created_at, updated_at, owner_id) SELECT ?, ?, ?, NULL WHERE ${before}`)
-      .bind(hid, now, now, uid, hid),
-    db
-      .prepare(`INSERT INTO tenant_household_member (household_id, user_id, created_at) SELECT ?, ?, ? WHERE ${before}`)
-      .bind(hid, uid, now, uid, hid),
-    db
-      .prepare("UPDATE tenant_user SET household_id = ?, home_household_id = ?, updated_at = ? WHERE id = ? AND household_id IS NULL")
-      .bind(hid, hid, now, uid),
-    db.prepare(`UPDATE tenant_household SET owner_id = ? WHERE id = ? AND owner_id IS NULL AND ${after}`).bind(uid, hid, uid, hid),
-    db
-      .prepare(
-        `INSERT INTO app_household_setting (household_id, cycle_start_day, savings_target_amount, updated_at, updated_by, savings_target_metrics, timezone)
-         SELECT ?, 1, 0, ?, ?, 'net_balance', ? WHERE ${after}`,
-      )
-      .bind(hid, now, uid, timezone, uid, hid),
-  ];
-  for (const g of STARTER_GROUPS) {
-    const gid = newId();
-    stmts.push(
-      db
-        .prepare(
-          `INSERT INTO app_transaction_group (id, created_at, created_by, household_id, is_active, updated_at, updated_by, name, type)
-           SELECT ?, ?, ?, ?, 1, ?, ?, ?, ? WHERE ${after}`,
-        )
-        .bind(gid, now, uid, hid, now, uid, g.name, g.type, uid, hid),
-    );
-    for (const cat of g.categories) {
-      stmts.push(
-        db
-          .prepare(
-            `INSERT INTO app_transaction_category (id, created_at, created_by, household_id, is_active, updated_at, updated_by, group_id, name)
-             SELECT ?, ?, ?, ?, 1, ?, ?, ?, ? WHERE ${after}`,
-          )
-          .bind(newId(), now, uid, hid, now, uid, gid, cat, uid, hid),
-      );
-    }
-  }
-  await runBatch(db, stmts, mapDbError);
-
-  const after2 = (await getUserById(db, uid))!;
-  if (after2.household_id !== hid) throw conflict("household_already_set", "Household already set");
-  return c.json({ access_token: await issueAccessToken(c, { uid, hid, sid }), household_id: hid });
-});
-
 // ------------------------------------------------------------------ /invites
 household.post("/invites", requireAuth, async (c) => {
   await readBody(c, true);
@@ -154,16 +67,13 @@ household.post("/accept-invite", requireAuth, async (c) => {
         .prepare(`UPDATE tenant_user SET household_id = ?, updated_at = ? WHERE id = ? AND ${open}`)
         .bind(invite.household_id, now, uid, invite.id),
       db
-        .prepare(`UPDATE tenant_user SET home_household_id = ? WHERE id = ? AND home_household_id IS NULL AND household_id = ? AND ${open}`)
-        .bind(invite.household_id, uid, invite.household_id, invite.id),
-      db
         .prepare("UPDATE tenant_user_invite SET status = 'accepted', updated_at = ? WHERE id = ? AND status = 'open'")
         .bind(now, invite.id),
     ],
     mapDbError,
   );
   const readBack = (await getUserById(db, uid))!;
-  if (results[3]!.meta.changes !== 1 || readBack.household_id !== invite.household_id) {
+  if (results[2]!.meta.changes !== 1 || readBack.household_id !== invite.household_id) {
     throw conflict("invite_invalid", "This invite is not valid");
   }
   return c.json({ access_token: await issueAccessToken(c, { uid, hid: invite.household_id, sid }), household_id: invite.household_id });
@@ -196,7 +106,6 @@ household.post("/me", requireAuth, async (c) => {
     home_household_id: user.home_household_id,
     household_owner_name: ownerRow?.owner_name ?? null,
     profile_needed: user.username === null,
-    household_needed: user.household_id === null,
     can_leave: user.household_id !== null && user.household_id !== user.home_household_id && owner !== user.id,
     has_password: logins.includes("password"),
     has_google: logins.includes("google"),

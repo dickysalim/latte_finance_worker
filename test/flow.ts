@@ -72,12 +72,11 @@ export function makeHarness() {
     return { id, email, password, access: login.json.access_token as string, refresh: login.json.refresh_token as string };
   }
 
-  /** A user with a household of their own. */
+  /** A verified user. Every account owns a household from the start, so this is the same as newUser plus the id. */
   async function newHouseholdUser(email: string, username: string) {
     const u = await newUser(email, username);
-    const r = await api("/first-login-household", {}, { token: u.access });
-    expect(r.status).toBe(200);
-    return { ...u, access: r.json.access_token as string, household: r.json.household_id as string };
+    const household = (await row<{ h: string }>("SELECT household_id h FROM tenant_user WHERE id = ?", u.id))!.h;
+    return { ...u, household };
   }
 
   /** An open invite into the household, with a known raw token. */

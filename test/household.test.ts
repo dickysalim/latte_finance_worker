@@ -2,20 +2,26 @@ import { describe, expect, it } from "vitest";
 import { row, rows, run } from "./helpers";
 import { makeHarness } from "./flow";
 
-const { h, api, newUser, newHouseholdUser, seedInvite, deps } = makeHarness();
+const { h, api, newUser, newHouseholdUser, seedInvite, deps, lastToken: deps_lastToken } = makeHarness();
 const email = (n: string) => `${n}-${crypto.randomUUID().slice(0, 8)}@example.com`;
 const uname = (n: string) => `${n}${crypto.randomUUID().slice(0, 6)}`;
 const decode = (t: string) => JSON.parse(atob(t.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/")));
 
-describe("/first-login-household", () => {
-  it("creates household, member, owner, home, setting and the starter list; token carries the household", async () => {
-    const u = await newUser(email("f"), uname("first"));
-    const r = await api("/first-login-household", {}, { token: u.access });
-    expect(r.status).toBe(200);
-    const hid = r.json.household_id;
-    const claims = decode(r.json.access_token);
-    expect(claims).toMatchObject({ sub: u.id, hid, sid: decode(u.access).sid });
-    expect(await row("SELECT household_id, home_household_id FROM tenant_user WHERE id = ?", u.id)).toEqual({ household_id: hid, home_household_id: hid });
+describe("the household every account gets", () => {
+  it("a verified sign-up has household, member, owner, home, setting and the starter list; the login token carries it", async () => {
+    const e = email("f");
+    const un = uname("first");
+    await api("/normal-signup", { email: e, username: un, name: "Alice Test", password: "password123" });
+    // Nothing yet: the account is not verified.
+    expect(await row("SELECT household_id FROM tenant_user WHERE email = ?", e)).toEqual({ household_id: null });
+    expect((await row("SELECT COUNT(*) n FROM tenant_household"))!.n).toBe((await row("SELECT COUNT(*) n FROM tenant_household_member"))!.n);
+    expect((await api("/email-verification", { token: deps_lastToken(e), password: "password123" })).status).toBe(200);
+    const u = (await row<{ id: string; household_id: string; home_household_id: string }>("SELECT id, household_id, home_household_id FROM tenant_user WHERE email = ?", e))!;
+    const hid = u.household_id;
+    expect(u.home_household_id).toBe(hid);
+    const login = await api("/login", { identifier: e, password: "password123" });
+    expect(decode(login.json.access_token)).toMatchObject({ sub: u.id, hid });
+    expect(login.json.household_needed).toBeUndefined();
     expect((await row("SELECT owner_id o FROM tenant_household WHERE id = ?", hid))!.o).toBe(u.id);
     expect(await row("SELECT 1 FROM tenant_household_member WHERE household_id = ? AND user_id = ?", hid, u.id)).not.toBeNull();
     expect(await row("SELECT * FROM app_household_setting WHERE household_id = ?", hid)).toMatchObject({
@@ -28,58 +34,24 @@ describe("/first-login-household", () => {
     expect((await row("SELECT COUNT(*) n FROM app_transaction_category WHERE household_id = ?", hid))!.n).toBe(21);
     const food = await rows("SELECT c.name FROM app_transaction_category c JOIN app_transaction_group g ON g.id = c.group_id WHERE g.household_id = ? AND g.name = 'Food' ORDER BY c.name", hid);
     expect(food.map((c) => c.name)).toEqual(["coffee", "eating out", "groceries"]);
-    // A new login now says household_needed = false.
-    expect((await api("/login", { identifier: u.email, password: u.password })).json.household_needed).toBe(false);
   });
-  it("stores a known time zone as Intl resolves it, refuses an unknown one", async () => {
-    const u = await newUser(email("z"), uname("zone"));
-    const bad = await api("/first-login-household", { timezone: "Mars/Base" }, { token: u.access });
-    expect([bad.status, bad.json.error.code, bad.json.error.fields]).toEqual([422, "validation_failed", { timezone: "Unknown time zone" }]);
-    const ok = await api("/first-login-household", { timezone: "europe/amsterdam" }, { token: u.access });
-    expect(ok.status).toBe(200);
-    expect((await row("SELECT timezone t FROM app_household_setting WHERE household_id = ?", ok.json.household_id))!.t).toBe("Europe/Amsterdam");
+  it("a Google sign-up gets one at once, before any login", async () => {
+    const e = email("gh");
+    h.google.set("gh", { sub: `sub-${e}`, email: e, emailVerified: true, name: "G" });
+    expect((await api("/google-signup", { id_token: "gh" })).status).toBe(201);
+    const u = (await row<{ id: string; household_id: string; home_household_id: string }>("SELECT id, household_id, home_household_id FROM tenant_user WHERE email = ?", e))!;
+    expect(u.household_id).not.toBeNull();
+    expect(u.home_household_id).toBe(u.household_id);
+    expect((await row("SELECT owner_id o FROM tenant_household WHERE id = ?", u.household_id))!.o).toBe(u.id);
+    expect((await row("SELECT COUNT(*) n FROM app_transaction_group WHERE household_id = ?", u.household_id))!.n).toBe(8);
   });
-  it("household_already_set on a second call, profile_needed without a username", async () => {
-    const u = await newHouseholdUser(email("s"), uname("second"));
-    const r = await api("/first-login-household", {}, { token: u.access });
-    expect([r.status, r.json.error.code, r.json.error.message]).toEqual([409, "household_already_set", "Household already set"]);
-
-    const e = email("gp");
-    h.google.set("gp", { sub: `sub-${e}`, email: e, emailVerified: true, name: "G" });
-    await api("/google-signup", { id_token: "gp" });
-    const token = (await api("/google-login", { id_token: "gp" })).json.access_token;
-    const p = await api("/first-login-household", {}, { token });
-    expect([p.status, p.json.error.code]).toEqual([409, "profile_needed"]);
-  });
-  it("two calls at the same moment make exactly one household", async () => {
-    const u = await newUser(email("race"), uname("race"));
-    const [a, b] = await Promise.all([api("/first-login-household", {}, { token: u.access }), api("/first-login-household", {}, { token: u.access })]);
-    expect([a.status, b.status].sort()).toEqual([200, 409]);
-    const loser = a.status === 409 ? a : b;
-    expect(loser.json.error.code).toBe("household_already_set");
+  it("an email change creates no second household", async () => {
+    const u = await newHouseholdUser(email("c"), uname("change"));
     expect((await row("SELECT COUNT(*) n FROM tenant_household_member WHERE user_id = ?", u.id))!.n).toBe(1);
-    expect((await row("SELECT COUNT(*) n FROM app_transaction_group WHERE created_by = ?", u.id))!.n).toBe(8);
   });
-  it("waiting invites: 409 invites_waiting with details, nothing saved; ignore_invites goes on; others stay open", async () => {
-    const owner = await newHouseholdUser(email("o"), uname("owner"));
-    const u = await newUser(email("w"), uname("waiting"));
-    const i1 = await seedInvite(owner.household, owner.id, u.email, deps.now() - 100);
-    const i2 = await seedInvite((await newHouseholdUser(email("o2"), uname("owner2"))).household, (await row("SELECT id FROM tenant_user ORDER BY created_at DESC, rowid DESC LIMIT 1"))!.id, u.email, deps.now() - 50);
-    const r = await api("/first-login-household", {}, { token: u.access });
-    expect([r.status, r.json.error.code, r.json.error.message]).toEqual([409, "invites_waiting", "You have waiting invites"]);
-    expect(r.json.error.details.invites.map((i: any) => i.invite_id)).toEqual([i2.id, i1.id]);
-    expect(r.json.error.details.invites[1]).toEqual({ invite_id: i1.id, household_id: owner.household, invited_by_name: "alice test", created_at: expect.any(Number) });
-    expect(r.json.error.fields).toBeUndefined();
-    expect((await row("SELECT household_id h FROM tenant_user WHERE id = ?", u.id))!.h).toBeNull();
-    expect((await api("/first-login-household", { ignore_invites: "yes" }, { token: u.access })).json.error.fields).toHaveProperty("ignore_invites");
-    expect((await api("/first-login-household", { ignore_invites: true }, { token: u.access })).status).toBe(200);
-    expect((await rows("SELECT status FROM tenant_user_invite WHERE id IN (?, ?)", i1.id, i2.id)).map((x) => x.status)).toEqual(["open", "open"]);
-  });
-  it("an expired invite does not block", async () => {
-    const owner = await newHouseholdUser(email("o"), uname("owner"));
-    const u = await newUser(email("e"), uname("expinv"));
-    await seedInvite(owner.household, owner.id, u.email, deps.now() - 90000);
-    expect((await api("/first-login-household", {}, { token: u.access })).status).toBe(200);
+  it("there is no route to ask for one", async () => {
+    const u = await newUser(email("nr"), uname("noroute"));
+    expect((await api("/first-login-household", {}, { token: u.access })).status).toBe(404);
   });
 });
 
@@ -99,14 +71,14 @@ describe("/invites and /accept-invite", () => {
     expect(r.json.invites[0]).toEqual({ invite_id: b.id, household_id: o2.household, invited_by_name: "alice test", created_at: expect.any(Number) });
     expect((await api("/invites", null, { token: u.access, raw: "" })).status).toBe(200);
   });
-  it("a user without a household accepts: household becomes current and home, invite accepted, token carries it", async () => {
+  it("a new user accepts: current household moves, home stays his own, invite accepted, token carries it", async () => {
     const owner = await newHouseholdUser(email("o"), uname("owner"));
-    const u = await newUser(email("n"), uname("newbie"));
+    const u = await newHouseholdUser(email("n"), uname("newbie"));
     const inv = await seedInvite(owner.household, owner.id, u.email);
     const r = await api("/accept-invite", { invite_id: inv.id }, { token: u.access });
     expect([r.status, r.json.household_id]).toEqual([200, owner.household]);
     expect(decode(r.json.access_token)).toMatchObject({ sub: u.id, hid: owner.household, sid: decode(u.access).sid });
-    expect(await row("SELECT household_id, home_household_id FROM tenant_user WHERE id = ?", u.id)).toEqual({ household_id: owner.household, home_household_id: owner.household });
+    expect(await row("SELECT household_id, home_household_id FROM tenant_user WHERE id = ?", u.id)).toEqual({ household_id: owner.household, home_household_id: u.household });
     expect((await row("SELECT status FROM tenant_user_invite WHERE id = ?", inv.id))!.status).toBe("accepted");
     expect((await row("SELECT owner_id o FROM tenant_household WHERE id = ?", owner.household))!.o).toBe(owner.id);
   });
@@ -165,7 +137,7 @@ describe("/invites and /accept-invite", () => {
     const inv = await seedInvite(o1.household, o1.id, u.email);
     // The user joined the household by another way after the invite was sent.
     await run("INSERT INTO tenant_household_member (household_id, user_id) VALUES (?, ?)", o1.household, u.id);
-    await run("UPDATE tenant_user SET household_id = ?, home_household_id = ? WHERE id = ?", o1.household, o1.household, u.id);
+    await run("UPDATE tenant_user SET household_id = ? WHERE id = ?", o1.household, u.id);
     await run("UPDATE tenant_user_invite SET status = 'open' WHERE id = ?", inv.id);
     const r = await api("/accept-invite", { invite_id: inv.id }, { token: u.access });
     expect([r.status, r.json.error.code, r.json.error.message]).toEqual([409, "already_in_household", "You are already in this household"]);
@@ -173,13 +145,13 @@ describe("/invites and /accept-invite", () => {
 });
 
 describe("/me", () => {
-  it("a new user: flags say profile done, household needed; password only", async () => {
+  it("a new user: flags say profile done, household set; password only", async () => {
     const u = await newUser(email("me"), uname("me"));
     const r = await api("/me", {}, { token: u.access });
     expect(r.status).toBe(200);
     expect(r.json).toEqual({
-      id: u.id, email: u.email, username: expect.any(String), name: "alice test", household_id: null, home_household_id: null, household_owner_name: null,
-      profile_needed: false, household_needed: true, can_leave: false, has_password: true, has_google: false,
+      id: u.id, email: u.email, username: expect.any(String), name: "alice test", household_id: expect.any(String), home_household_id: expect.any(String), household_owner_name: "alice test",
+      profile_needed: false, can_leave: false, has_password: true, has_google: false,
     });
   });
   it("a Google user without a profile: profile_needed, has_google only", async () => {
@@ -192,7 +164,7 @@ describe("/me", () => {
   it("can_leave: false at home, true in another household as member, false there as owner; no body needed", async () => {
     const o1 = await newHouseholdUser(email("o1"), uname("own1"));
     const u = await newHouseholdUser(email("u"), uname("leaver"));
-    expect((await api("/me", {}, { token: u.access })).json).toMatchObject({ household_id: u.household, household_needed: false, can_leave: false });
+    expect((await api("/me", {}, { token: u.access })).json).toMatchObject({ household_id: u.household, can_leave: false });
     const inv = await seedInvite(o1.household, o1.id, u.email);
     const moved = (await api("/accept-invite", { invite_id: inv.id }, { token: u.access })).json.access_token;
     const me = (await api("/me", null, { token: moved, raw: "" })).json;

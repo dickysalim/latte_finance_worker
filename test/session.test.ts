@@ -22,10 +22,11 @@ describe("access tokens", () => {
     const wrongSecret = await signAccessToken("other-secret", { uid: u.id, hid: null, sid: "s" }, deps.now());
     expect((await api("/logout", {}, { token: wrongSecret })).json.error.code).toBe("token_invalid");
   });
-  it("login token carries sub, hid null, sid and lives 900 seconds", async () => {
+  it("login token carries sub, hid (her own household), sid and lives 900 seconds", async () => {
     const u = await newUser(email("c"), uname("claims"));
     const c = decode(u.access);
-    expect(c).toMatchObject({ sub: u.id, hid: null });
+    const own = (await row<{ h: string }>("SELECT household_id h FROM tenant_user WHERE id = ?", u.id))!.h;
+    expect(c).toMatchObject({ sub: u.id, hid: own });
     expect(c.exp - c.iat).toBe(900);
     expect((await row("SELECT 1 FROM tenant_user_session WHERE id = ?", c.sid))).not.toBeNull();
   });
@@ -36,7 +37,8 @@ describe("/login", () => {
     const u = await newUser(email("l"), uname("login"));
     const r = await api("/login", { identifier: ` ${u.email.toUpperCase()} `, password: u.password });
     expect(r.status).toBe(200);
-    expect(r.json).toMatchObject({ household_needed: true, profile_needed: false });
+    expect(r.json).toMatchObject({ profile_needed: false });
+    expect(r.json.household_needed).toBeUndefined();
     expect((await row("SELECT last_login_at l FROM tenant_user_login WHERE user_id = ?", u.id))!.l).toBeGreaterThan(0);
     const s = await row("SELECT * FROM tenant_user_session WHERE refresh_token_hash = ?", await hashToken(r.json.refresh_token));
     expect(s).toMatchObject({ user_id: u.id, previous_refresh_token_hash: null, ended_at: null });
@@ -186,14 +188,15 @@ describe("Google", () => {
     const r = await signup("t1");
     expect([r.status, r.json.profile_needed]).toEqual([201, true]);
     const u = await row("SELECT * FROM tenant_user WHERE email = ?", p.email);
-    expect(u).toMatchObject({ username: null, name: "gina google", household_id: null });
+    expect(u).toMatchObject({ username: null, name: "gina google" });
+    expect(u.household_id).not.toBeNull();
     expect(u.email_verified_at).toBeGreaterThan(0);
     expect(r.json.user_id).toBe(u.id);
     expect(h.sent.length).toBe(n);
     const login = await row("SELECT * FROM tenant_user_login WHERE user_id = ?", u.id);
     expect(login).toMatchObject({ provider: "google", provider_user_id: "sub-1", password_hash: null });
     const li = await api("/google-login", { id_token: "t1" });
-    expect(li.json).toMatchObject({ profile_needed: true, household_needed: true });
+    expect(li.json).toMatchObject({ profile_needed: true });
     expect((await row("SELECT last_login_at l FROM tenant_user_login WHERE user_id = ?", u.id))!.l).toBeGreaterThan(0);
   });
   it("uses the part before @ when Google sends no name, and 'user' as the last resort", async () => {

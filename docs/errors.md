@@ -1,6 +1,6 @@
 # Error codes per route
 
-Body for every error: `{"error": {"code", "message", "fields"?, "details"?}}`. `fields` only on 422 (one message per input field). `details` only where a route says so (today: `invites_waiting`); it carries data, not validation. Message text comes from `design/api_contracts.md`.
+Body for every error: `{"error": {"code", "message", "fields"?, "details"?}}`. `fields` only on 422 (one message per input field). `details` only where a route says so (none today); it carries data, not validation. Message text comes from `design/api_contracts.md`.
 
 Codes that exist for every route (from the convention rows):
 
@@ -53,10 +53,6 @@ Rules:
 | /complete-profile | Profile already completed | 409 | `profile_completed` | |
 | /complete-profile | Some fields are invalid | 422 | `validation_failed` | fields: username, name, password |
 | /complete-profile | Username Exist, please use other username | 409 | `username_taken` | |
-| /first-login-household | Household already set | 409 | `household_already_set` | |
-| /first-login-household | Please complete your profile first | 409 | `profile_needed` | |
-| /first-login-household | Unknown time zone | 422 | `validation_failed` | fields: timezone |
-| /first-login-household | You have waiting invites | 409 | `invites_waiting` | `details.invites`: [{invite_id, household_id, invited_by_name, created_at}], newest first |
 | /invite-signup | This invite link is not valid | 409 | `invite_invalid` | |
 | /invite-signup | This invite has expired | 409 | `invite_expired` | |
 | /invite-signup | Email already registered, please login and accept the invite from your invites list | 409 | `email_taken` | |

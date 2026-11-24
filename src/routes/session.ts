@@ -64,7 +64,6 @@ async function startSession(c: Parameters<typeof issueAccessToken>[0], user: Use
   return {
     access_token: await issueAccessToken(c, { uid: user.id, hid: user.household_id, sid }),
     refresh_token: refresh,
-    household_needed: user.household_id === null,
     profile_needed: user.username === null,
   };
 }
