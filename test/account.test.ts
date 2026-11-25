@@ -39,3 +39,67 @@ describe("/account-list", () => {
     expect(await row("SELECT 1 FROM app_financial_account WHERE name = 'Theirs'")).not.toBeNull();
   });
 });
+
+describe("/account-create", () => {
+  const create = (token: string, body: object) => api("/account-create", body, { token });
+
+  it("creates each type with only its own fields, and keeps the name's case", async () => {
+    const u = await newHouseholdUser(email(), uname());
+    const bank = await create(u.access, { name: "  Main Bank ", type: "bank_account" });
+    expect(bank.status).toBe(201);
+    expect(await row("SELECT name, type, credit_limit, bill_day, target_saving, created_by FROM app_financial_account WHERE id = ?", bank.json.id)).toEqual({
+      name: "Main Bank", type: "bank_account", credit_limit: null, bill_day: null, target_saving: null, created_by: u.id,
+    });
+    const card = await create(u.access, { name: "Card", type: "credit_card", credit_limit: 5000000, bill_day: 0 });
+    expect(card.status).toBe(201);
+    expect((await row("SELECT credit_limit l, bill_day d FROM app_financial_account WHERE id = ?", card.json.id))).toEqual({ l: 5000000, d: 0 });
+    const save = await create(u.access, { name: "Rainy", type: "saving_account", target_saving: 0 });
+    expect(save.status).toBe(201);
+    expect((await row("SELECT target_saving t FROM app_financial_account WHERE id = ?", save.json.id))!.t).toBe(0);
+  });
+
+  it("an opening balance becomes an initial transaction outside profit and loss; zero makes none", async () => {
+    const u = await newHouseholdUser(email(), uname());
+    const a = await create(u.access, { name: "With money", type: "bank_account", opening_balance: 750000 });
+    expect(await row("SELECT name, amount, transaction_type t, category_id c, exclude_from_pnl x, created_by FROM app_transaction WHERE account_id = ?", a.json.id)).toEqual({
+      name: "Opening balance", amount: 750000, t: "initial", c: null, x: 1, created_by: u.id,
+    });
+    const list = await api("/account-list", {}, { token: u.access });
+    expect(list.json.accounts.find((x: any) => x.id === a.json.id).balance).toBe(750000);
+    const z = await create(u.access, { name: "Empty", type: "bank_account", opening_balance: 0 });
+    expect((await row("SELECT COUNT(*) n FROM app_transaction WHERE account_id = ?", z.json.id))!.n).toBe(0);
+  });
+
+  it("refuses bad input with the fields named", async () => {
+    const u = await newHouseholdUser(email(), uname());
+    const bad = async (body: object, field: string) => {
+      const r = await create(u.access, body);
+      expect(r.status).toBe(422);
+      expect(Object.keys(r.json.error.fields)).toContain(field);
+    };
+    await bad({ name: "", type: "bank_account" }, "name");
+    await bad({ name: "x".repeat(61), type: "bank_account" }, "name");
+    await bad({ name: "A", type: "wallet" }, "type");
+    await bad({ name: "A", type: "saving_account" }, "target_saving");
+    await bad({ name: "A", type: "bank_account", target_saving: 5 }, "target_saving");
+    await bad({ name: "A", type: "credit_card", bill_day: 5 }, "credit_limit");
+    await bad({ name: "A", type: "credit_card", credit_limit: 0, bill_day: 5 }, "credit_limit");
+    await bad({ name: "A", type: "credit_card", credit_limit: 10, bill_day: 32 }, "bill_day");
+    await bad({ name: "A", type: "bank_account", credit_limit: 10 }, "credit_limit");
+    await bad({ name: "A", type: "bank_account", opening_balance: -1 }, "opening_balance");
+  });
+
+  it("refuses a name an active account already has, ignoring case, but allows it after a delete", async () => {
+    const u = await newHouseholdUser(email(), uname());
+    const first = await create(u.access, { name: "Main", type: "bank_account" });
+    const dup = await create(u.access, { name: "MAIN", type: "saving_account", target_saving: 0 });
+    expect(dup.status).toBe(409);
+    expect(dup.json.error.message).toBe("Account name already used");
+    await run("UPDATE app_financial_account SET is_active = 0 WHERE id = ?", first.json.id);
+    expect((await create(u.access, { name: "Main", type: "bank_account" })).status).toBe(201);
+  });
+
+  it("needs a login", async () => {
+    expect((await api("/account-create", { name: "A", type: "bank_account" })).status).toBe(401);
+  });
+});
