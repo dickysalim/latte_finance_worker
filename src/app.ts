@@ -5,6 +5,7 @@ import type { AppEnv } from "./lib/http";
 import { signup } from "./routes/signup";
 import { session } from "./routes/session";
 import { household } from "./routes/household";
+import { account } from "./routes/account";
 import { ApiError, notFound } from "./lib/errors";
 
 export const ALLOWED_ORIGINS = [
@@ -44,6 +45,7 @@ export function createApp(deps?: Deps) {
   app.route("/", signup);
   app.route("/", session);
   app.route("/", household);
+  app.route("/", account);
 
   app.notFound((c) => c.json(notFound().toBody(), 404));
 
