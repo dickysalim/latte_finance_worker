@@ -12,6 +12,7 @@ export const ALLOWED_ORIGINS = [
   "https://latte-finance-mobile.latte-factor.workers.dev",
   "http://localhost:8081", // Expo web
   "http://localhost:5173",
+  "https://latte-app.localhost", // Expo web through portless
 ];
 
 export function createApp(deps?: Deps) {
