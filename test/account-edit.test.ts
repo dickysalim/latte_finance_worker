@@ -107,3 +107,52 @@ describe("2-decimal money", () => {
     await expect(run("UPDATE app_transaction SET amount = 1.234 WHERE account_id = ?", id)).rejects.toThrow();
   });
 });
+
+describe("card opening spend and adjustment defaults", () => {
+  it("takes a new card's opening figure as already spent", async () => {
+    const u = await user();
+    const id = await make(u.access, { name: "Card", type: "credit_card", credit_limit: 1000, bill_day: 0, opening_balance: 250.5 });
+    expect((await listed(u.access, id)).balance).toBe(-250.5);
+  });
+
+  it("fills an empty name and description, and keeps what was typed", async () => {
+    const u = await user();
+    const account_id = await make(u.access, { name: "Bank", type: "bank_account" });
+    const adjust = async (extra: object) => {
+      const { json } = await api("/adjust-create", { date: "2026-01-15", account_id, amount: 5, direction: "up", ...extra }, { token: u.access });
+      return row("SELECT name, description FROM app_transaction WHERE id = ?", json.id);
+    };
+    expect(await adjust({ name: " ", description: "" })).toEqual({ name: "Balance adjustment", description: "Manual balance adjustment" });
+    expect(await adjust({ name: "Found cash", description: "In a drawer" })).toEqual({ name: "Found cash", description: "In a drawer" });
+  });
+});
+
+describe("/account-delete", () => {
+  const remove = (token: string, id: string) => api("/account-delete", { id }, { token });
+
+  it("inactivates the account, keeps its transactions and frees the name", async () => {
+    const u = await user();
+    const id = await make(u.access, { name: "Bank", type: "bank_account", opening_balance: 10 });
+    expect((await remove(u.access, id)).status).toBe(200);
+    expect(await listed(u.access, id)).toBeUndefined();
+    expect((await row("SELECT COUNT(*) n FROM app_transaction WHERE account_id = ? AND is_active = 1", id))!.n).toBe(1);
+    expect((await remove(u.access, id)).status).toBe(404);
+    expect((await api("/account-create", { name: "Bank", type: "bank_account" }, { token: u.access })).status).toBe(201);
+  });
+
+  it("is blocked by an active recurring bill, and never reaches another household", async () => {
+    const u = await user();
+    const other = await user();
+    const id = await make(u.access, { name: "Bank", type: "bank_account" });
+    expect((await remove(other.access, id)).status).toBe(404);
+    const category = (await api("/category-list", {}, { token: u.access })).json.groups.find((g: any) => g.type === "expense").categories[0].id;
+    await run(
+      `INSERT INTO app_recurring_transaction (created_by, updated_by, household_id, recurring_day, name, category_id, account_id, start_date)
+       SELECT created_by, updated_by, household_id, 1, 'Rent', ?, id, '2026-01-01' FROM app_financial_account WHERE id = ?`,
+      category,
+      id,
+    );
+    expect((await remove(u.access, id)).json.error.message).toBe("This account is used by a loan or a recurring bill, change them first");
+    expect(await listed(u.access, id)).toBeDefined();
+  });
+});

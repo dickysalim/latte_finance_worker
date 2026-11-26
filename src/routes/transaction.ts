@@ -24,13 +24,15 @@ transaction.post("/adjust-create", requireAuth, async (c) => {
   const db = c.env.DB;
   const now = c.get("deps").now();
 
-  const name = typeof body.name === "string" ? body.name.trim() : "";
-  const description = body.description === undefined || body.description === null ? "" : typeof body.description === "string" ? body.description.trim() : null;
+  // Name and description are optional; what is left empty gets a default.
+  const text = (v: unknown) => (v === undefined || v === null ? "" : typeof v === "string" ? v.trim() : null);
+  const name = text(body.name);
+  const description = text(body.description);
   const excluded = body.exclude_from_pnl ?? false;
   const category = body.category_id ?? null;
   failOnFields({
     date: isRealDate(body.date) ? null : "Date must be YYYY-MM-DD",
-    name: name.length >= 1 && name.length <= 100 ? null : "Name must be 1 to 100 characters",
+    name: name !== null && name.length <= 100 ? null : "Name is at most 100 characters",
     description: description !== null && description.length <= 500 ? null : "Description is at most 500 characters",
     amount: isMoney(body.amount, 0.01) ? null : "Amount must be more than 0, with at most 2 decimals",
     direction: body.direction === "up" || body.direction === "down" ? null : "Direction must be up or down",
@@ -66,7 +68,7 @@ transaction.post("/adjust-create", requireAuth, async (c) => {
              created_via_solms, installment_term, transaction_type, transfer_id, ref_type, ref_id, flagged, exclude_from_pnl)
            VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, '-', 'no_ref', '-', 0, ?)`,
         )
-        .bind(id, now, uid, hid, now, uid, body.date, name, description, body.amount, category, body.account_id, body.direction === "up" ? "adjust_up" : "adjust_down", excluded ? 1 : 0),
+        .bind(id, now, uid, hid, now, uid, body.date, name || "Balance adjustment", description || "Manual balance adjustment", body.amount, category, body.account_id, body.direction === "up" ? "adjust_up" : "adjust_down", excluded ? 1 : 0),
     ],
     mapDbError,
   );
