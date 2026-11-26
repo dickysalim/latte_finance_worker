@@ -73,3 +73,10 @@ export function failOnFields(checks: Record<string, string | null>): void {
   const fields = Object.fromEntries(Object.entries(checks).filter(([, m]) => m !== null)) as Record<string, string>;
   if (Object.keys(fields).length > 0) throw invalid(fields);
 }
+
+/** The largest amount accepted: above this a REAL stops being exact to the cent. */
+export const MAX_MONEY = 999_999_999_999.99;
+
+/** A money value: a number from `min` up, with at most 2 decimals. */
+export const isMoney = (v: unknown, min: number): v is number =>
+  typeof v === "number" && v >= min && v <= MAX_MONEY && Math.round(v * 100) / 100 === v;

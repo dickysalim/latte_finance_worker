@@ -1,12 +1,13 @@
 import { Hono } from "hono";
 import type { AppEnv } from "../lib/http";
 import { readBody } from "../lib/body";
-import { conflict, forbidden, mapDbError } from "../lib/errors";
+import { conflict, forbidden, mapDbError, notFound } from "../lib/errors";
 import { requireAuth } from "../lib/auth";
 import { newId } from "../lib/crypto";
 import { runBatch } from "../lib/accounts";
-import { failOnFields } from "../lib/validate";
+import { failOnFields, requiredString, isMoney } from "../lib/validate";
 import { todayIn } from "../lib/dates";
+import { ACCOUNT_ICON_SQL, isAccountIcon } from "../lib/icons";
 
 export const account = new Hono<AppEnv>();
 
@@ -19,6 +20,7 @@ type AccountRow = {
   bill_day: number | null;
   balance: number;
   is_active: number;
+  icon: string;
 };
 
 // ------------------------------------------------------------------ /account-list
@@ -29,10 +31,10 @@ account.post("/account-list", requireAuth, async (c) => {
   if (!hid) throw forbidden("Please complete first login first");
   const includeDeleted = body.include_deleted === true;
   const result = await c.env.DB.prepare(
-    `SELECT a.id, a.name, a.type, a.target_saving, a.credit_limit, a.bill_day, a.is_active,
-            COALESCE((SELECT SUM(CASE WHEN t.transaction_type IN ('initial', 'income', 'adjust_up', 'transfer_in') THEN t.amount ELSE -t.amount END)
+    `SELECT a.id, a.name, a.type, a.target_saving, a.credit_limit, a.bill_day, a.is_active, ${ACCOUNT_ICON_SQL} AS icon,
+            ROUND(COALESCE((SELECT SUM(CASE WHEN t.transaction_type IN ('initial', 'income', 'adjust_up', 'transfer_in') THEN t.amount ELSE -t.amount END)
                       FROM app_transaction t
-                      WHERE t.household_id = a.household_id AND t.account_id = a.id AND t.is_active = 1), 0) AS balance
+                      WHERE t.household_id = a.household_id AND t.account_id = a.id AND t.is_active = 1), 0), 2) AS balance
      FROM app_financial_account a
      WHERE a.household_id = ? AND (a.is_active = 1 OR ?)
      ORDER BY a.name COLLATE NOCASE, a.id`,
@@ -59,10 +61,11 @@ account.post("/account-create", requireAuth, async (c) => {
   failOnFields({
     name: name.length >= 1 && name.length <= 60 ? null : "Name must be 1 to 60 characters",
     type: type ? null : "Type must be bank_account, saving_account or credit_card",
-    target_saving: type === "saving_account" ? (isWhole(body.target_saving, 0) ? null : "Target must be a whole number, 0 or more") : sent("target_saving") ? "Only a saving account has a target" : null,
-    credit_limit: type === "credit_card" ? (isWhole(body.credit_limit, 1) ? null : "Limit must be more than 0") : sent("credit_limit") ? "Only a credit card has a limit" : null,
+    target_saving: type === "saving_account" ? (isMoney(body.target_saving, 0) ? null : "Target must be 0 or more, with at most 2 decimals") : sent("target_saving") ? "Only a saving account has a target" : null,
+    credit_limit: type === "credit_card" ? (isMoney(body.credit_limit, 0.01) ? null : "Limit must be more than 0, with at most 2 decimals") : sent("credit_limit") ? "Only a credit card has a limit" : null,
     bill_day: type === "credit_card" ? (isWhole(body.bill_day, 0, 31) ? null : "Bill day must be 0 to 31") : sent("bill_day") ? "Only a credit card has a bill day" : null,
-    opening_balance: !sent("opening_balance") || isWhole(body.opening_balance, 0) ? null : "Opening balance must be a whole number, 0 or more",
+    icon: !sent("icon") || isAccountIcon(body.icon) ? null : "Unknown icon",
+    opening_balance: !sent("opening_balance") || isMoney(body.opening_balance, 0) ? null : "Opening balance must be 0 or more, with at most 2 decimals",
   });
 
   const taken = await db
@@ -75,14 +78,15 @@ account.post("/account-create", requireAuth, async (c) => {
   const stmts = [
     db
       .prepare(
-        `INSERT INTO app_financial_account (id, created_at, created_by, household_id, is_active, updated_at, updated_by, name, type, target_saving, credit_limit, bill_day)
-         VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO app_financial_account (id, created_at, created_by, household_id, is_active, updated_at, updated_by, name, type, target_saving, credit_limit, bill_day, icon)
+         VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         id, now, uid, hid, now, uid, name, type,
         type === "saving_account" ? body.target_saving : null,
         type === "credit_card" ? body.credit_limit : null,
         type === "credit_card" ? body.bill_day : null,
+        sent("icon") ? body.icon : null,
       ),
   ];
   const opening = sent("opening_balance") ? (body.opening_balance as number) : 0;
@@ -103,4 +107,51 @@ account.post("/account-create", requireAuth, async (c) => {
   }
   await runBatch(db, stmts, mapDbError);
   return c.json({ id }, 201);
+});
+
+// ------------------------------------------------------------------ /account-update
+account.post("/account-update", requireAuth, async (c) => {
+  const body = await readBody(c);
+  const { uid, hid } = c.get("auth");
+  if (!hid) throw forbidden("Please complete first login first");
+  failOnFields({ id: requiredString(body.id, "Account is required") });
+  const db = c.env.DB;
+  const found = await db
+    .prepare("SELECT type FROM app_financial_account WHERE household_id = ? AND id = ? AND is_active = 1")
+    .bind(hid, body.id)
+    .first<{ type: AccountRow["type"] }>();
+  if (!found) throw notFound("Account not found");
+  const { type } = found;
+
+  const sent = (k: string) => body[k] !== undefined && body[k] !== null;
+  if (sent("type") && body.type !== type) throw conflict("account_type_fixed", "Account type cannot change");
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  failOnFields({
+    name: !sent("name") || (name.length >= 1 && name.length <= 60) ? null : "Name must be 1 to 60 characters",
+    icon: !sent("icon") || isAccountIcon(body.icon) ? null : "Unknown icon",
+    target_saving: !sent("target_saving") ? null : type !== "saving_account" ? "Only a saving account has a target" : isMoney(body.target_saving, 0) ? null : "Target must be 0 or more, with at most 2 decimals",
+    credit_limit: !sent("credit_limit") ? null : type !== "credit_card" ? "Only a credit card has a limit" : isMoney(body.credit_limit, 0.01) ? null : "Limit must be more than 0, with at most 2 decimals",
+    bill_day: !sent("bill_day") ? null : type !== "credit_card" ? "Only a credit card has a bill day" : isWhole(body.bill_day, 0, 31) ? null : "Bill day must be 0 to 31",
+  });
+
+  if (sent("name")) {
+    const taken = await db
+      .prepare("SELECT 1 FROM app_financial_account WHERE household_id = ? AND is_active = 1 AND id <> ? AND name = ? COLLATE NOCASE")
+      .bind(hid, body.id, name)
+      .first();
+    if (taken) throw conflict("account_name_taken", "Account name already used");
+  }
+
+  const columns = (["name", "icon", "target_saving", "credit_limit", "bill_day"] as const).filter(sent);
+  if (columns.length === 0) return c.json({});
+  await runBatch(
+    db,
+    [
+      db
+        .prepare(`UPDATE app_financial_account SET ${columns.map((k) => `${k} = ?`).join(", ")}, updated_at = ?, updated_by = ? WHERE household_id = ? AND id = ?`)
+        .bind(...columns.map((k) => (k === "name" ? name : body[k])), c.get("deps").now(), uid, hid, body.id),
+    ],
+    mapDbError,
+  );
+  return c.json({});
 });

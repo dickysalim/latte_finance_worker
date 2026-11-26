@@ -228,12 +228,14 @@ describe("app_transaction", () => {
     const id = await insertTransaction(c, { account_id: acc });
     await rejects(run("UPDATE app_transaction SET transaction_type = 'adjust_down' WHERE id = ?", id), /never changes/);
   });
-  it("category_id required for expense / income, NULL for the others", async () => {
+  it("category_id required for expense / income, optional for adjustments, NULL for the others", async () => {
     const c = await seedHousehold();
     const acc = await seedAccount(c);
     const exp = await seedCategory(c, "expense");
     await rejects(insertTransaction(c, { account_id: acc, transaction_type: "expense" }), /CHECK/);
-    await rejects(insertTransaction(c, { account_id: acc, transaction_type: "adjust_up", category_id: exp.id }), /CHECK|group type/);
+    await rejects(insertTransaction(c, { account_id: acc, transaction_type: "adjust_up", category_id: exp.id }), /group type/);
+    await rejects(insertTransaction(c, { account_id: acc, transaction_type: "initial", exclude_from_pnl: 1, category_id: exp.id }), /CHECK|group type/);
+    await insertTransaction(c, { account_id: acc, transaction_type: "adjust_down", category_id: exp.id });
   });
   it("trigger: category group type must equal transaction_type (insert and update)", async () => {
     const c = await seedHousehold();

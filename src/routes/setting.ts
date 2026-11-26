@@ -4,7 +4,7 @@ import { readBody } from "../lib/body";
 import { forbidden, invalid, mapDbError } from "../lib/errors";
 import { requireAuth } from "../lib/auth";
 import { runBatch } from "../lib/accounts";
-import { failOnFields } from "../lib/validate";
+import { failOnFields, isMoney } from "../lib/validate";
 
 export const setting = new Hono<AppEnv>();
 
@@ -22,7 +22,7 @@ const isTimezone = (v: unknown): v is string => {
 
 const RULES: Record<(typeof FIELDS)[number], { ok: (v: unknown) => boolean; message: string }> = {
   cycle_start_day: { ok: (v) => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 31, message: "Cycle start day must be 1 to 31" },
-  savings_target_amount: { ok: (v) => Number.isSafeInteger(v) && (v as number) >= 0, message: "Target must be a whole number, 0 or more" },
+  savings_target_amount: { ok: (v) => isMoney(v, 0), message: "Target must be 0 or more, with at most 2 decimals" },
   savings_target_metrics: { ok: (v) => v === "net_balance" || v === "net_worth", message: "Choose net_balance or net_worth" },
   timezone: { ok: isTimezone, message: "Unknown time zone" },
 };
