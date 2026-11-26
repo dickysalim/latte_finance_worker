@@ -11,6 +11,9 @@ export type UserRow = {
   household_id: string | null;
   home_household_id: string | null;
   is_active: number;
+  gender: string | null;
+  date_of_birth: string | null;
+  date_of_birth_declined: number;
 };
 
 export const DAY = 86400;

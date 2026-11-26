@@ -6,6 +6,7 @@ import { requireAuth } from "../lib/auth";
 import { newId } from "../lib/crypto";
 import { runBatch } from "../lib/accounts";
 import { failOnFields } from "../lib/validate";
+import { todayIn } from "../lib/dates";
 
 export const account = new Hono<AppEnv>();
 
@@ -43,15 +44,6 @@ account.post("/account-list", requireAuth, async (c) => {
 
 const TYPES = ["bank_account", "saving_account", "credit_card"] as const;
 const isWhole = (v: unknown, min: number, max = Number.MAX_SAFE_INTEGER): v is number => Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
-
-/** Today's date (YYYY-MM-DD) in the household's time zone, never UTC. */
-const todayIn = (timezone: string, nowSeconds: number): string => {
-  try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(nowSeconds * 1000);
-  } catch {
-    return todayIn("Asia/Jakarta", nowSeconds);
-  }
-};
 
 // ------------------------------------------------------------------ /account-create
 account.post("/account-create", requireAuth, async (c) => {

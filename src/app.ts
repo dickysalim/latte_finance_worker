@@ -6,6 +6,8 @@ import { signup } from "./routes/signup";
 import { session } from "./routes/session";
 import { household } from "./routes/household";
 import { account } from "./routes/account";
+import { profile } from "./routes/profile";
+import { setting } from "./routes/setting";
 import { ApiError, notFound } from "./lib/errors";
 
 export const ALLOWED_ORIGINS = [
@@ -46,6 +48,8 @@ export function createApp(deps?: Deps) {
   app.route("/", session);
   app.route("/", household);
   app.route("/", account);
+  app.route("/", profile);
+  app.route("/", setting);
 
   app.notFound((c) => c.json(notFound().toBody(), 404));
 

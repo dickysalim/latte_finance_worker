@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import type { AppEnv } from "../lib/http";
 import { readBody } from "../lib/body";
-import { conflict, invalid, mapDbError } from "../lib/errors";
+import { conflict, forbidden, invalid, mapDbError } from "../lib/errors";
 import { newId } from "../lib/crypto";
 import { DAY, getUserById, runBatch } from "../lib/accounts";
 import { failOnFields, requiredString } from "../lib/validate";
@@ -93,21 +93,43 @@ household.post("/me", requireAuth, async (c) => {
     user.household_id === null
       ? null
       : await db
-          .prepare("SELECT h.owner_id, u.name AS owner_name FROM tenant_household h LEFT JOIN tenant_user u ON u.id = h.owner_id WHERE h.id = ?")
+          .prepare("SELECT h.owner_id, h.name, u.name AS owner_name FROM tenant_household h LEFT JOIN tenant_user u ON u.id = h.owner_id WHERE h.id = ?")
           .bind(user.household_id)
-          .first<{ owner_id: string | null; owner_name: string | null }>();
+          .first<{ owner_id: string | null; name: string | null; owner_name: string | null }>();
   const owner = ownerRow?.owner_id ?? null;
   return c.json({
     id: user.id,
     email: user.email,
     username: user.username,
     name: user.name,
+    gender: user.gender,
+    date_of_birth: user.date_of_birth,
+    date_of_birth_declined: user.date_of_birth_declined === 1,
     household_id: user.household_id,
     home_household_id: user.home_household_id,
+    household_name: ownerRow?.name ?? null,
     household_owner_name: ownerRow?.owner_name ?? null,
+    is_owner: owner === user.id,
     profile_needed: user.username === null,
     can_leave: user.household_id !== null && user.household_id !== user.home_household_id && owner !== user.id,
     has_password: logins.includes("password"),
     has_google: logins.includes("google"),
   });
+});
+
+// ------------------------------------------------------------------ /household-update
+household.post("/household-update", requireAuth, async (c) => {
+  const body = await readBody(c);
+  const { uid, hid } = c.get("auth");
+  if (!hid) throw forbidden("Please complete first login first");
+  const name = typeof body.name === "string" ? body.name.trim().replace(/\s+/g, " ") : null;
+  failOnFields({ name: name !== null && name.length <= 40 ? null : "Household name is 40 characters at most" });
+  const result = await c.env.DB.prepare(
+    `UPDATE tenant_household SET name = ?, updated_at = ?
+     WHERE id = ? AND owner_id = ? AND EXISTS (SELECT 1 FROM tenant_user WHERE id = ? AND household_id = ?)`,
+  )
+    .bind(name || null, c.get("deps").now(), hid, uid, uid, hid)
+    .run();
+  if (result.meta.changes !== 1) throw forbidden("Only the owner can rename the household");
+  return c.json({});
 });

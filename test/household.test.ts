@@ -151,6 +151,7 @@ describe("/me", () => {
     expect(r.status).toBe(200);
     expect(r.json).toEqual({
       id: u.id, email: u.email, username: expect.any(String), name: "alice test", household_id: expect.any(String), home_household_id: expect.any(String), household_owner_name: "alice test",
+      gender: null, date_of_birth: null, date_of_birth_declined: false, household_name: null, is_owner: true,
       profile_needed: false, can_leave: false, has_password: true, has_google: false,
     });
   });
