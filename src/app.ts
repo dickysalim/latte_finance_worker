@@ -11,9 +11,9 @@ import { ApiError, notFound } from "./lib/errors";
 export const ALLOWED_ORIGINS = [
   "https://mobile.lattefinance.app",
   "https://latte-finance-mobile.latte-factor.workers.dev",
-  "http://localhost:8081", // Expo web
+  "http://localhost:8081", // Expo web, default port
+  "http://localhost:4001", // Expo web, reserved port
   "http://localhost:5173",
-  "https://latte-app.localhost", // Expo web through portless
 ];
 
 export function createApp(deps?: Deps) {

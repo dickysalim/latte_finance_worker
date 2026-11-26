@@ -30,7 +30,7 @@ describe("CORS", () => {
     expect(res.headers.get("access-control-allow-headers")).toMatch(/content-type/i);
     expect(res.headers.get("access-control-allow-credentials")).toBeNull();
   });
-  it.each(["http://localhost:8081", "http://localhost:5173"])("local origin %s is allowed", async (origin) => {
+  it.each(["http://localhost:8081", "http://localhost:4001", "http://localhost:5173"])("local origin %s is allowed", async (origin) => {
     const res = await createApp().request("/health", { headers: { Origin: origin } }, env);
     expect(res.headers.get("access-control-allow-origin")).toBe(origin);
   });
