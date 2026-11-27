@@ -6,14 +6,9 @@ import { requireAuth } from "../lib/auth";
 import { newId } from "../lib/crypto";
 import { runBatch } from "../lib/accounts";
 import { failOnFields, isMoney } from "../lib/validate";
+import { isRealDate } from "../lib/dates";
 
 export const transaction = new Hono<AppEnv>();
-
-const isRealDate = (v: unknown): v is string => {
-  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
-  const d = new Date(`${v}T00:00:00Z`);
-  return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(v);
-};
 
 // ------------------------------------------------------------------ /adjust-create
 // Fixes a balance: adjust_up adds the amount, adjust_down subtracts it.

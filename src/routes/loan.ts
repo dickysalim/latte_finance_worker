@@ -1,0 +1,169 @@
+import { Hono } from "hono";
+import type { AppEnv } from "../lib/http";
+import { readBody } from "../lib/body";
+import { conflict, mapDbError } from "../lib/errors";
+import { requireAuth } from "../lib/auth";
+import { newId } from "../lib/crypto";
+import { runBatch } from "../lib/accounts";
+import { failOnFields, isMoney } from "../lib/validate";
+import { addMonths, isRealDate } from "../lib/dates";
+import { calendarOf, categoryType, guardedTransactionStmt, insertStmt, nameUsed, requireAccount, requireRow, scope, sent, trimmed, updateStmt, type Scope } from "../lib/ledger";
+
+export const loan = new Hono<AppEnv>();
+
+const TABLE = "app_loan";
+const GONE = "Loan not found";
+
+type Row = {
+  id: string;
+  name: string;
+  account_id: string;
+  category_id: string;
+  interest_rate: number;
+  monthly_payment_amount: number;
+  total_terms: number;
+  terms_paid_offset: number;
+  start_date: string;
+};
+
+type Values = Record<"name" | "interest_rate" | "monthly_payment_amount" | "total_terms" | "terms_paid_offset" | "start_date", unknown>;
+
+function check(v: Values) {
+  const name = v.name as string;
+  const total = v.total_terms as number;
+  const offset = v.terms_paid_offset as number;
+  failOnFields({
+    name: name.length >= 1 && name.length <= 100 ? null : "Name must be 1 to 100 characters",
+    interest_rate: typeof v.interest_rate === "number" && v.interest_rate >= 0 ? null : "Interest must be 0 or more",
+    monthly_payment_amount: isMoney(v.monthly_payment_amount, 0.01) ? null : "Payment must be more than 0, with at most 2 decimals",
+    total_terms: Number.isInteger(total) && total > 0 && total <= 1200 ? null : "Terms must be 1 to 1200",
+    terms_paid_offset: Number.isInteger(offset) && offset >= 0 && offset <= total ? null : "Cannot be more than the total terms",
+    start_date: isRealDate(v.start_date) ? null : "Date must be YYYY-MM-DD",
+  });
+}
+
+const requireExpense = async (s: Scope, id: unknown) => {
+  if ((await categoryType(s, id)) !== "expense") throw conflict("category_type", "Choose an expense category");
+};
+
+const payments = async ({ db, hid }: Scope, id: string) =>
+  (await db
+    .prepare("SELECT COUNT(*) AS n FROM app_transaction WHERE household_id = ? AND ref_type = 'loan' AND ref_id = ? AND is_active = 1")
+    .bind(hid, id)
+    .first<{ n: number }>())!.n;
+
+// ------------------------------------------------------------------ /loan-create
+loan.post("/loan-create", requireAuth, async (c) => {
+  const body = await readBody(c);
+  const s = scope(c);
+  const values = {
+    name: trimmed(body.name),
+    interest_rate: body.interest_rate ?? 0,
+    monthly_payment_amount: body.monthly_payment_amount,
+    total_terms: body.total_terms,
+    terms_paid_offset: body.terms_paid_offset ?? 0,
+    start_date: body.start_date,
+  };
+  check(values);
+  await requireExpense(s, body.category_id);
+  await requireAccount(s, body.account_id);
+  if (await nameUsed(s, TABLE, values.name, "")) throw conflict("loan_name_taken", "Loan name already used");
+
+  const id = newId();
+  await runBatch(s.db, [insertStmt(s, TABLE, { ...values, category_id: body.category_id, account_id: body.account_id }, id)], mapDbError);
+  return c.json({ id }, 201);
+});
+
+// ------------------------------------------------------------------ /loan-update
+loan.post("/loan-update", requireAuth, async (c) => {
+  const body = await readBody(c);
+  const s = scope(c);
+  const found = await requireRow<Row>(s, TABLE, body.id, GONE);
+  const keep = <T>(v: unknown, old: T) => (sent(v) ? v : old);
+  const values = {
+    name: sent(body.name) ? trimmed(body.name) : found.name,
+    interest_rate: keep(body.interest_rate, found.interest_rate),
+    monthly_payment_amount: keep(body.monthly_payment_amount, found.monthly_payment_amount),
+    total_terms: keep(body.total_terms, found.total_terms),
+    terms_paid_offset: keep(body.terms_paid_offset, found.terms_paid_offset),
+    start_date: keep(body.start_date, found.start_date),
+  };
+  check(values);
+  if ((values.total_terms as number) < (values.terms_paid_offset as number) + (await payments(s, found.id))) {
+    throw conflict("loan_terms", "Fewer terms than already paid");
+  }
+  if (sent(body.category_id) && body.category_id !== found.category_id) await requireExpense(s, body.category_id);
+  if (sent(body.account_id) && body.account_id !== found.account_id) await requireAccount(s, body.account_id);
+  if (await nameUsed(s, TABLE, values.name, found.id)) throw conflict("loan_name_taken", "Loan name already used");
+
+  const row = { ...values, category_id: keep(body.category_id, found.category_id), account_id: keep(body.account_id, found.account_id) };
+  await runBatch(s.db, [updateStmt(s, TABLE, found.id, row)], mapDbError);
+  return c.json({});
+});
+
+// ------------------------------------------------------------------ /loan-delete
+loan.post("/loan-delete", requireAuth, async (c) => {
+  const body = await readBody(c);
+  const s = scope(c);
+  const found = await requireRow<Row>(s, TABLE, body.id, GONE);
+  await runBatch(s.db, [updateStmt(s, TABLE, found.id, { is_active: 0 })], mapDbError);
+  return c.json({});
+});
+
+// ------------------------------------------------------------------ /loan-list
+loan.post("/loan-list", requireAuth, async (c) => {
+  await readBody(c, true);
+  const s = scope(c);
+  const result = await s.db
+    .prepare(
+      `SELECT l.id, l.name, l.account_id, l.category_id, l.interest_rate, l.monthly_payment_amount, l.total_terms, l.terms_paid_offset, l.start_date,
+              k.name AS category_name, k.icon AS category_icon, g.color, a.name AS account_name,
+              l.terms_paid_offset + (SELECT COUNT(*) FROM app_transaction t WHERE t.household_id = l.household_id AND t.ref_type = 'loan' AND t.ref_id = l.id AND t.is_active = 1) AS terms_paid
+       FROM app_loan l
+       JOIN app_transaction_category k ON k.household_id = l.household_id AND k.id = l.category_id
+       JOIN app_transaction_group g ON g.household_id = k.household_id AND g.id = k.group_id
+       JOIN app_financial_account a ON a.household_id = l.household_id AND a.id = l.account_id
+       WHERE l.household_id = ? AND l.is_active = 1
+       ORDER BY l.name COLLATE NOCASE, l.id`,
+    )
+    .bind(s.hid)
+    .all<Row & { terms_paid: number }>();
+  const loans = result.results.map((l) => ({
+    ...l,
+    terms_left: l.total_terms - l.terms_paid,
+    payment_day: Number(l.start_date.slice(8)),
+    finish_date: addMonths(l.start_date, l.total_terms),
+  }));
+  return c.json({ loans });
+});
+
+// ------------------------------------------------------------------ /loan-pay
+loan.post("/loan-pay", requireAuth, async (c) => {
+  const body = await readBody(c);
+  const s = scope(c);
+  const found = await requireRow<Row>(s, TABLE, body.loan_id, GONE);
+  const date = body.date ?? (await calendarOf(s)).today;
+  const amount = body.amount ?? found.monthly_payment_amount;
+  failOnFields({
+    amount: isMoney(amount, 0.01) ? null : "Amount must be more than 0, with at most 2 decimals",
+    date: isRealDate(date) ? null : "Date must be YYYY-MM-DD",
+  });
+  await requireAccount(s, found.account_id);
+
+  const id = newId();
+  const [saved] = await runBatch(
+    s.db,
+    [
+      guardedTransactionStmt(
+        s,
+        id,
+        { date, name: found.name, amount, category_id: found.category_id, account_id: found.account_id, transaction_type: "expense", ref_type: "loan", ref_id: found.id },
+        "(SELECT COUNT(*) FROM app_transaction WHERE household_id = ? AND ref_type = 'loan' AND ref_id = ? AND is_active = 1) < ?",
+        [s.hid, found.id, found.total_terms - found.terms_paid_offset],
+      ),
+    ],
+    mapDbError,
+  );
+  if (!saved!.meta.changes) throw conflict("loan_paid_off", "Loan is already fully paid");
+  return c.json({ id }, 201);
+});

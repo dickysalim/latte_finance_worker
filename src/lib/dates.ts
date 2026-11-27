@@ -6,3 +6,41 @@ export const todayIn = (timezone: string, nowSeconds: number): string => {
     return todayIn("Asia/Jakarta", nowSeconds);
   }
 };
+
+/** A real calendar date written YYYY-MM-DD. */
+export const isRealDate = (v: unknown): v is string => {
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(v);
+};
+
+/** Day `day` of a month counted from year 0, or the last day of a shorter month. `month` may run past 11 or below 0. */
+const dayOfMonth = (year: number, month: number, day: number): string => {
+  const last = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(year, month, Math.min(day, last))).toISOString().slice(0, 10);
+};
+
+const parts = (date: string) => date.split("-").map(Number) as [number, number, number];
+
+export const addMonths = (date: string, months: number): string => {
+  const [y, m, d] = parts(date);
+  return dayOfMonth(y, m - 1 + months, d);
+};
+
+export type Cycle = { start: string; end: string };
+
+/** The household's cycle that contains the date: from the start day of one month to the day before the next. */
+export const cycleOf = (date: string, startDay: number): Cycle => {
+  const [y, m] = parts(date);
+  const month = date >= dayOfMonth(y, m - 1, startDay) ? m - 1 : m - 2;
+  const next = new Date(`${dayOfMonth(y, month + 1, startDay)}T00:00:00Z`);
+  next.setUTCDate(next.getUTCDate() - 1);
+  return { start: dayOfMonth(y, month, startDay), end: next.toISOString().slice(0, 10) };
+};
+
+/** The date in the cycle on which day `day` of a month falls. */
+export const dueIn = (cycle: Cycle, day: number): string => {
+  const [y, m] = parts(cycle.start);
+  const first = dayOfMonth(y, m - 1, day);
+  return first >= cycle.start ? first : dayOfMonth(y, m, day);
+};

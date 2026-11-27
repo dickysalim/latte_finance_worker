@@ -1,0 +1,106 @@
+import { describe, expect, it } from "vitest";
+import { addMonths, cycleOf, dueIn } from "../src/lib/dates";
+import { makeHarness } from "./flow";
+
+const { api, newHouseholdUser } = makeHarness();
+const user = () => newHouseholdUser(`pln-${crypto.randomUUID().slice(0, 8)}@example.com`, `pln${crypto.randomUUID().slice(0, 6)}`);
+
+async function household() {
+  const u = await user();
+  const call = (path: string, body: object = {}) => api(path, body, { token: u.access });
+  const make = async (path: string, body: object) => {
+    const r = await call(path, body);
+    expect(r.json).toHaveProperty("id");
+    return r.json.id as string;
+  };
+  const groups = (await call("/category-list")).json.groups as any[];
+  const expense = groups.find((g) => g.type === "expense");
+  const income = groups.find((g) => g.type === "income");
+  const bank = await make("/account-create", { name: "Bank", type: "bank_account", opening_balance: 10_000_000 });
+  const card = await make("/account-create", { name: "Card", type: "credit_card", credit_limit: 5_000_000, bill_day: 15 });
+  const balance = async (id: string) => (await call("/account-list")).json.accounts.find((a: any) => a.id === id).balance as number;
+  return { call, make, bank, card, balance, expense, category: expense.categories[0].id as string, salary: income.categories[0].id as string };
+}
+
+describe("cycle dates", () => {
+  it("start on the picked day, or the last day of a shorter month", () => {
+    expect(cycleOf("2026-11-27", 1)).toEqual({ start: "2026-11-01", end: "2026-11-30" });
+    expect(cycleOf("2026-11-10", 25)).toEqual({ start: "2026-10-25", end: "2026-11-24" });
+    expect(cycleOf("2027-02-28", 31)).toEqual({ start: "2027-02-28", end: "2027-03-30" });
+    expect(dueIn(cycleOf("2026-11-27", 25), 5)).toBe("2026-12-05");
+    expect(addMonths("2026-01-31", 1)).toBe("2026-02-28");
+  });
+});
+
+describe("recurring", () => {
+  it("adds a bill and an income, pays once a cycle, and keeps its kind", async () => {
+    const h = await household();
+    const rent = await h.make("/recurring-create", { name: "Rent", recurring_day: 5, category_id: h.category, account_id: h.bank });
+    await h.make("/recurring-create", { name: "Salary", recurring_day: 25, amount: 8000, category_id: h.salary, account_id: h.bank });
+    expect((await h.call("/recurring-pay", { id: rent })).json.error.fields.amount).toBe("Enter the amount");
+    expect((await h.call("/recurring-pay", { id: rent, amount: 1000.5 })).status).toBe(201);
+    expect((await h.call("/recurring-pay", { id: rent, amount: 1 })).json.error.message).toBe("Already paid this cycle");
+    const list = (await h.call("/recurring-list")).json.recurring;
+    expect(list.map((r: any) => [r.name, r.kind, r.paid])).toEqual([["Rent", "expense", true], ["Salary", "income", false]]);
+    expect(await h.balance(h.bank)).toBe(9_998_999.5);
+    expect((await h.call("/recurring-update", { id: rent, category_id: h.salary })).json.error.message).toBe("A bill cannot become an income, or the other way round");
+    expect((await h.call("/recurring-update", { id: rent, name: "salary" })).json.error.message).toBe("Recurring name already used");
+    expect((await h.call("/account-delete", { id: h.bank })).status).toBe(409);
+    expect((await h.call("/recurring-delete", { id: rent })).status).toBe(200);
+    expect((await h.call("/recurring-pay", { id: rent })).status).toBe(404);
+  });
+});
+
+describe("loan", () => {
+  it("counts terms paid and refuses more than the total", async () => {
+    const h = await household();
+    const id = await h.make("/loan-create", {
+      name: "Car", account_id: h.bank, category_id: h.category, monthly_payment_amount: 2000, total_terms: 3, terms_paid_offset: 2, start_date: "2026-09-10",
+    });
+    expect((await h.call("/loan-pay", { loan_id: id })).status).toBe(201);
+    expect((await h.call("/loan-pay", { loan_id: id })).json.error.message).toBe("Loan is already fully paid");
+    expect((await h.call("/loan-list")).json.loans[0]).toMatchObject({ terms_paid: 3, terms_left: 0, payment_day: 10, finish_date: "2026-12-10" });
+    expect((await h.call("/loan-update", { id, total_terms: 2, terms_paid_offset: 2 })).json.error.message).toBe("Fewer terms than already paid");
+    expect((await h.call("/loan-create", { name: "X", account_id: h.bank, category_id: h.salary, monthly_payment_amount: 1, total_terms: 1, start_date: "2026-09-10" })).json.error.message).toBe("Choose an expense category");
+    expect((await h.call("/loan-delete", { id })).status).toBe(200);
+  });
+});
+
+describe("credit card bills", () => {
+  it("are paid in parts, never past the remaining", async () => {
+    const h = await household();
+    const bill = { account_id: h.card, date: "2026-11-15", amount: 1000, minimum_payment: 100 };
+    const id = await h.make("/cc-bill-create", bill);
+    expect((await h.call("/cc-bill-create", bill)).json.error.message).toBe("A bill for this date already exists");
+    expect((await h.call("/cc-bill-create", { ...bill, account_id: h.bank })).json.error.message).toBe("Bills only exist for credit cards");
+    const pay = (amount: number, from = h.bank) => h.call("/cc-bill-pay", { bill_id: id, from_account_id: from, amount });
+    expect((await pay(400)).status).toBe(201);
+    expect((await pay(700)).json.error.message).toBe("More than the remaining amount");
+    expect((await pay(1, h.card)).json.error.message).toBe("Choose two different accounts");
+    expect((await pay(600)).status).toBe(201);
+    expect((await h.call("/cc-bill-list")).json.bills[0]).toMatchObject({ paid: 1000, remaining: 0, settled: true });
+    expect(await h.balance(h.bank)).toBe(9_999_000);
+    expect(await h.balance(h.card)).toBe(1000);
+    expect((await h.call("/cc-bill-update", { id, account_id: h.bank })).json.error.message).toBe("The card of a bill cannot change");
+    expect((await h.call("/cc-bill-delete", { id })).status).toBe(200);
+  });
+});
+
+describe("budget", () => {
+  it("sums what was spent and allows one monthly budget per target", async () => {
+    const h = await household();
+    const monthly = { category_id: h.category, period_type: "monthly_cycle", start_date: "2026-11-01", amount: 5000 };
+    const id = await h.make("/budget-create", monthly);
+    await h.make("/budget-create", { group_id: h.expense.id, period_type: "date_range", start_date: "2020-01-01", end_date: "2040-01-01", amount: 9000, paid_offset: 100 });
+    expect((await h.call("/budget-create", monthly)).json.error.message).toBe("A monthly budget already exists, edit it");
+    expect((await h.call("/budget-create", { ...monthly, category_id: h.salary })).json.error.message).toBe("Budgets are for expenses only");
+    expect((await h.call("/budget-create", { ...monthly, end_date: "2026-12-01" })).status).toBe(422);
+    const rent = await h.make("/recurring-create", { name: "Rent", recurring_day: 5, amount: 250, category_id: h.category, account_id: h.bank });
+    expect((await h.call("/recurring-pay", { id: rent })).status).toBe(201);
+    const budgets = (await h.call("/budget-list")).json.budgets;
+    expect(budgets.map((b: any) => [b.period_type, b.spent, b.remaining])).toEqual([["monthly_cycle", 250, 4750], ["date_range", 350, 8650]]);
+    expect((await h.call("/budget-update", { id, period_type: "date_range" })).json.error.message).toBe("The target of a budget cannot change");
+    expect((await h.call("/budget-update", { id, amount: 6000 })).status).toBe(200);
+    expect((await h.call("/budget-delete", { id })).status).toBe(200);
+  });
+});

@@ -10,6 +10,10 @@ import { category } from "./routes/category";
 import { profile } from "./routes/profile";
 import { setting } from "./routes/setting";
 import { transaction } from "./routes/transaction";
+import { recurring } from "./routes/recurring";
+import { loan } from "./routes/loan";
+import { ccBill } from "./routes/cc-bill";
+import { budget } from "./routes/budget";
 import { ApiError, notFound } from "./lib/errors";
 
 export const ALLOWED_ORIGINS = [
@@ -54,6 +58,10 @@ export function createApp(deps?: Deps) {
   app.route("/", profile);
   app.route("/", setting);
   app.route("/", transaction);
+  app.route("/", recurring);
+  app.route("/", loan);
+  app.route("/", ccBill);
+  app.route("/", budget);
 
   app.notFound((c) => c.json(notFound().toBody(), 404));
 
