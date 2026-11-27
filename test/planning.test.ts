@@ -60,6 +60,27 @@ describe("recurring", () => {
   });
 });
 
+describe("recurring dates", () => {
+  it("keeps an end date optional, lists upcoming and ended ones, and refuses to pay them", async () => {
+    const h = await household();
+    const base = { amount: 10, recurring_day: 5, category_id: h.category, account_id: h.bank };
+    expect((await h.call("/recurring-create", { ...base, name: "Bad", start_date: "2026-05-02", end_date: "2026-05-01" })).json.error.fields.end_date).toBe(
+      "End date cannot be before the start date",
+    );
+    const old = await h.make("/recurring-create", { ...base, name: "Old", start_date: "2020-01-01", end_date: "2020-12-31" });
+    const later = await h.make("/recurring-create", { ...base, name: "Later", start_date: "2099-01-01" });
+    const open = await h.make("/recurring-create", { ...base, name: "Open", start_date: "2020-01-01" });
+    const states = async () => (await h.call("/recurring-list")).json.recurring.map((r: any) => [r.name, r.state, r.end_date]);
+    expect(await states()).toEqual([["Open", "active", null], ["Later", "upcoming", null], ["Old", "ended", "2020-12-31"]]);
+    expect((await h.call("/recurring-pay", { id: old })).json.error.message).toBe("This one has ended");
+    expect((await h.call("/recurring-pay", { id: later })).json.error.message).toBe("This bill starts later");
+    expect((await h.call("/recurring-update", { id: open, end_date: "2099-12-31" })).status).toBe(200);
+    expect((await states())[0]).toEqual(["Open", "active", "2099-12-31"]);
+    expect((await h.call("/recurring-update", { id: open, end_date: null })).status).toBe(200);
+    expect((await states())[0]).toEqual(["Open", "active", null]);
+  });
+});
+
 describe("loan", () => {
   it("counts terms paid and refuses more than the total", async () => {
     const h = await household();
