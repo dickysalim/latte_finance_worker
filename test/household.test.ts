@@ -28,12 +28,13 @@ describe("the household every account gets", () => {
       cycle_start_day: 1, savings_target_amount: 0, savings_target_metrics: "net_balance", timezone: "Asia/Jakarta", updated_by: u.id,
     });
     const groups = await rows("SELECT name, type, created_by, icon FROM app_transaction_group WHERE household_id = ? ORDER BY name", hid);
-    expect(groups.map((g) => g.name)).toEqual(["Fun", "Food", "Health", "Home", "Income", "Other", "Shopping", "Transport"].sort((a, b) => a.localeCompare(b)));
-    expect(groups.find((g) => g.name === "Income")!.type).toBe("income");
-    expect(groups.every((g) => g.created_by === u.id && g.icon === "⭕️")).toBe(true);
-    expect((await row("SELECT COUNT(*) n FROM app_transaction_category WHERE household_id = ?", hid))!.n).toBe(21);
-    const food = await rows("SELECT c.name FROM app_transaction_category c JOIN app_transaction_group g ON g.id = c.group_id WHERE g.household_id = ? AND g.name = 'Food' ORDER BY c.name", hid);
-    expect(food.map((c) => c.name)).toEqual(["coffee", "eating out", "groceries"]);
+    expect(groups.map((g) => g.name).sort()).toEqual(["Bills & Subscriptions", "Family", "Financial", "Food & Drink", "Fun", "Giving", "Health", "Home", "Investment", "Other", "Other", "Shopping", "Transport", "Work"]);
+    expect(groups.filter((g) => g.type === "income").map((g) => g.name).sort()).toEqual(["Investment", "Other", "Work"]);
+    expect(groups.every((g) => g.created_by === u.id && g.icon !== "⭕️")).toBe(true);
+    expect((await row("SELECT COUNT(*) n FROM app_transaction_category WHERE household_id = ?", hid))!.n).toBe(53);
+    expect((await row("SELECT COUNT(*) n FROM app_transaction_category WHERE household_id = ? AND icon <> '🏷️'", hid))!.n).toBe(52);
+    const food = await rows("SELECT c.name FROM app_transaction_category c JOIN app_transaction_group g ON g.id = c.group_id WHERE g.household_id = ? AND g.name = 'Food & Drink' ORDER BY c.name", hid);
+    expect(food.map((c) => c.name)).toEqual(["Coffee & Snacks", "Eating Out", "Food Delivery", "Groceries"]);
   });
   it("a Google sign-up gets one at once, before any login", async () => {
     const e = email("gh");
@@ -43,7 +44,7 @@ describe("the household every account gets", () => {
     expect(u.household_id).not.toBeNull();
     expect(u.home_household_id).toBe(u.household_id);
     expect((await row("SELECT owner_id o FROM tenant_household WHERE id = ?", u.household_id))!.o).toBe(u.id);
-    expect((await row("SELECT COUNT(*) n FROM app_transaction_group WHERE household_id = ?", u.household_id))!.n).toBe(8);
+    expect((await row("SELECT COUNT(*) n FROM app_transaction_group WHERE household_id = ?", u.household_id))!.n).toBe(14);
   });
   it("an email change creates no second household", async () => {
     const u = await newHouseholdUser(email("c"), uname("change"));

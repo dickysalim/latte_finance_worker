@@ -37,19 +37,19 @@ export function newHouseholdStmts(db: D1Database, uid: string, now: number): { h
     stmts.push(
       db
         .prepare(
-          `INSERT INTO app_transaction_group (id, created_at, created_by, household_id, is_active, updated_at, updated_by, name, type)
-           SELECT ?, ?, ?, ?, 1, ?, ?, ?, ? WHERE ${after}`,
+          `INSERT INTO app_transaction_group (id, created_at, created_by, household_id, is_active, updated_at, updated_by, name, type, icon, color)
+           SELECT ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ? WHERE ${after}`,
         )
-        .bind(gid, now, uid, hid, now, uid, g.name, g.type, uid, hid),
+        .bind(gid, now, uid, hid, now, uid, g.name, g.type, g.icon, g.color, uid, hid),
     );
-    for (const cat of g.categories) {
+    for (const [cat, icon] of g.categories) {
       stmts.push(
         db
           .prepare(
-            `INSERT INTO app_transaction_category (id, created_at, created_by, household_id, is_active, updated_at, updated_by, group_id, name)
-             SELECT ?, ?, ?, ?, 1, ?, ?, ?, ? WHERE ${after}`,
+            `INSERT INTO app_transaction_category (id, created_at, created_by, household_id, is_active, updated_at, updated_by, group_id, name, icon)
+             SELECT ?, ?, ?, ?, 1, ?, ?, ?, ?, ? WHERE ${after}`,
           )
-          .bind(newId(), now, uid, hid, now, uid, gid, cat, uid, hid),
+          .bind(newId(), now, uid, hid, now, uid, gid, cat, icon, uid, hid),
       );
     }
   }
