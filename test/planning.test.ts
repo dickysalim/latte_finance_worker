@@ -47,6 +47,15 @@ describe("recurring", () => {
     expect((await h.call("/recurring-update", { id: rent, name: "salary" })).json.error.message).toBe("Recurring name already used");
     expect((await h.call("/account-delete", { id: h.bank })).status).toBe(409);
     expect((await h.call("/recurring-delete", { id: rent })).status).toBe(200);
+
+    // Another account for one payment: its balance moves, the bill keeps its own.
+    const gym = await h.make("/recurring-create", { name: "Gym", recurring_day: 5, amount: 100, category_id: h.category, account_id: h.bank });
+    const cash = await h.make("/account-create", { name: "Pocket", type: "bank_account", opening_balance: 500 });
+    expect((await h.call("/recurring-pay", { id: gym, account_id: "nope" })).status).toBe(404);
+    expect((await h.call("/recurring-pay", { id: gym, account_id: cash })).status).toBe(201);
+    expect(await h.balance(cash)).toBe(400);
+    expect(await h.balance(h.bank)).toBe(9_998_999.5);
+    expect((await h.call("/recurring-list")).json.recurring.find((r: any) => r.id === gym).account_id).toBe(h.bank);
     expect((await h.call("/recurring-pay", { id: rent })).status).toBe(404);
   });
 });

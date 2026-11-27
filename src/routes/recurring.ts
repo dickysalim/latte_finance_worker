@@ -140,13 +140,15 @@ recurring.post("/recurring-pay", requireAuth, async (c) => {
   const { today, startDay } = await calendarOf(s);
   const date = body.date ?? today;
   const amount = body.amount ?? found.amount;
+  // This payment only: the bill keeps its own account.
+  const accountId = body.account_id ?? found.account_id;
   if (amount === 0) failOnFields({ amount: "Enter the amount" });
   failOnFields({
     amount: isMoney(amount, 0.01) ? null : "Amount must be more than 0, with at most 2 decimals",
     date: isRealDate(date) ? null : "Date must be YYYY-MM-DD",
   });
   if ((date as string) < found.start_date) throw conflict("recurring_not_started", "This bill starts later");
-  await requireAccount(s, found.account_id);
+  await requireAccount(s, accountId);
 
   const cycle = cycleOf(date as string, startDay);
   const id = newId();
@@ -162,7 +164,7 @@ recurring.post("/recurring-pay", requireAuth, async (c) => {
           description: found.description,
           amount,
           category_id: found.category_id,
-          account_id: found.account_id,
+          account_id: accountId,
           transaction_type: await categoryType(s, found.category_id),
           ref_type: "recurring",
           ref_id: found.id,
