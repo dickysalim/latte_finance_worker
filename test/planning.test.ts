@@ -95,14 +95,36 @@ describe("loan", () => {
   it("counts terms paid and refuses more than the total", async () => {
     const h = await household();
     const id = await h.make("/loan-create", {
-      name: "Car", account_id: h.bank, category_id: h.category, monthly_payment_amount: 2000, total_terms: 3, terms_paid_offset: 2, start_date: "2026-09-10",
+      name: "Car", account_id: h.bank, category_id: h.category, monthly_payment_amount: 2000, total_terms: 3, terms_paid_offset: 2, payment_day: 10,
     });
     expect((await h.call("/loan-pay", { loan_id: id })).status).toBe(201);
     expect((await h.call("/loan-pay", { loan_id: id })).json.error.message).toBe("Loan is already fully paid");
-    expect((await h.call("/loan-list")).json.loans[0]).toMatchObject({ terms_paid: 3, terms_left: 0, payment_day: 10, finish_date: "2026-12-10" });
+    expect((await h.call("/loan-list")).json.loans[0]).toMatchObject({ terms_paid: 3, terms_left: 0, payment_day: 10 });
     expect((await h.call("/loan-update", { id, total_terms: 2, terms_paid_offset: 2 })).json.error.message).toBe("Fewer terms than already paid");
-    expect((await h.call("/loan-create", { name: "X", account_id: h.bank, category_id: h.salary, monthly_payment_amount: 1, total_terms: 1, start_date: "2026-09-10" })).json.error.message).toBe("Choose an expense category");
+    expect((await h.call("/loan-create", { name: "X", account_id: h.bank, category_id: h.salary, monthly_payment_amount: 1, total_terms: 1, payment_day: 10 })).json.error.message).toBe("Choose an expense category");
     expect((await h.call("/loan-delete", { id })).status).toBe(200);
+  });
+});
+
+describe("loan first payment date", () => {
+  it("is worked out from the payment day, today and the terms already paid", async () => {
+    const h = await household();
+    const { timezone } = (await h.call("/setting-get")).json;
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: timezone }).format(new Date());
+    const base = { account_id: h.bank, category_id: h.category, monthly_payment_amount: 10, total_terms: 36 };
+    const one = async () => (await h.call("/loan-list")).json.loans[0];
+    expect((await h.call("/loan-create", { ...base, name: "Bad" })).json.error.fields.payment_day).toBe("Day must be 1 to 31");
+    const id = await h.make("/loan-create", { ...base, name: "Car", payment_day: 31, terms_paid_offset: 12 });
+    const first = await one();
+    // Twelve months on from the first payment is the next payment day, not before today.
+    const next = addMonths(first.start_date, 12, 31);
+    expect(next >= today && addMonths(next, -1, 31) < today).toBe(true);
+    expect(first).toMatchObject({ payment_day: 31, finish_date: addMonths(first.start_date, 36, 31) });
+    // A change of name leaves the dates alone; one more term already paid starts a month earlier.
+    await h.call("/loan-update", { id, name: "Van" });
+    expect((await one()).start_date).toBe(first.start_date);
+    await h.call("/loan-update", { id, terms_paid_offset: 13 });
+    expect(await one()).toMatchObject({ start_date: addMonths(first.start_date, -1, 31), payment_day: 31 });
   });
 });
 

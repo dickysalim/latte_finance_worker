@@ -22,9 +22,10 @@ const dayOfMonth = (year: number, month: number, day: number): string => {
 
 const parts = (date: string) => date.split("-").map(Number) as [number, number, number];
 
-export const addMonths = (date: string, months: number): string => {
+/** `day` replaces the date's own day, which a short month may have cut. */
+export const addMonths = (date: string, months: number, day?: number): string => {
   const [y, m, d] = parts(date);
-  return dayOfMonth(y, m - 1 + months, d);
+  return dayOfMonth(y, m - 1 + months, day ?? d);
 };
 
 export type Cycle = { start: string; end: string };

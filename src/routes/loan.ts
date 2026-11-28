@@ -24,9 +24,10 @@ type Row = {
   total_terms: number;
   terms_paid_offset: number;
   start_date: string;
+  payment_day: number | null;
 };
 
-type Values = Record<"name" | "interest_rate" | "monthly_payment_amount" | "total_terms" | "terms_paid_offset" | "start_date", unknown>;
+type Values = Record<"name" | "interest_rate" | "monthly_payment_amount" | "total_terms" | "terms_paid_offset" | "payment_day", unknown>;
 
 function check(v: Values) {
   const name = v.name as string;
@@ -38,9 +39,18 @@ function check(v: Values) {
     monthly_payment_amount: isMoney(v.monthly_payment_amount, 0.01) ? null : "Payment must be more than 0, with at most 2 decimals",
     total_terms: Number.isInteger(total) && total > 0 && total <= 1200 ? null : "Terms must be 1 to 1200",
     terms_paid_offset: Number.isInteger(offset) && offset >= 0 && offset <= total ? null : "Cannot be more than the total terms",
-    start_date: isRealDate(v.start_date) ? null : "Date must be YYYY-MM-DD",
+    payment_day: Number.isInteger(v.payment_day) && (v.payment_day as number) >= 1 && (v.payment_day as number) <= 31 ? null : "Day must be 1 to 31",
   });
 }
+
+const dayOf = (l: Row) => l.payment_day ?? Number(l.start_date.slice(8));
+
+/** The first payment date: the next payment day from today, less one month for each term already paid. */
+const firstPayment = (today: string, day: number, paid: number) => {
+  const thisMonth = addMonths(today, 0, day);
+  const next = thisMonth >= today ? thisMonth : addMonths(today, 1, day);
+  return addMonths(next, -paid, day);
+};
 
 const requireExpense = async (s: Scope, id: unknown) => {
   if ((await categoryType(s, id)) !== "expense") throw conflict("category_type", "Choose an expense category");
@@ -62,7 +72,7 @@ loan.post("/loan-create", requireAuth, async (c) => {
     monthly_payment_amount: body.monthly_payment_amount,
     total_terms: body.total_terms,
     terms_paid_offset: body.terms_paid_offset ?? 0,
-    start_date: body.start_date,
+    payment_day: body.payment_day,
   };
   check(values);
   await requireExpense(s, body.category_id);
@@ -70,7 +80,8 @@ loan.post("/loan-create", requireAuth, async (c) => {
   if (await nameUsed(s, TABLE, values.name, "")) throw conflict("loan_name_taken", "Loan name already used");
 
   const id = newId();
-  await runBatch(s.db, [insertStmt(s, TABLE, { ...values, category_id: body.category_id, account_id: body.account_id }, id)], mapDbError);
+  const start_date = firstPayment((await calendarOf(s)).today, values.payment_day as number, values.terms_paid_offset as number);
+  await runBatch(s.db, [insertStmt(s, TABLE, { ...values, start_date, category_id: body.category_id, account_id: body.account_id }, id)], mapDbError);
   return c.json({ id }, 201);
 });
 
@@ -86,7 +97,7 @@ loan.post("/loan-update", requireAuth, async (c) => {
     monthly_payment_amount: keep(body.monthly_payment_amount, found.monthly_payment_amount),
     total_terms: keep(body.total_terms, found.total_terms),
     terms_paid_offset: keep(body.terms_paid_offset, found.terms_paid_offset),
-    start_date: keep(body.start_date, found.start_date),
+    payment_day: keep(body.payment_day, dayOf(found)),
   };
   check(values);
   if ((values.total_terms as number) < (values.terms_paid_offset as number) + (await payments(s, found.id))) {
@@ -96,7 +107,9 @@ loan.post("/loan-update", requireAuth, async (c) => {
   if (sent(body.account_id) && body.account_id !== found.account_id) await requireAccount(s, body.account_id);
   if (await nameUsed(s, TABLE, values.name, found.id)) throw conflict("loan_name_taken", "Loan name already used");
 
-  const row = { ...values, category_id: keep(body.category_id, found.category_id), account_id: keep(body.account_id, found.account_id) };
+  // The schedule moves only by what was changed, not by when the edit happens.
+  const start_date = addMonths(found.start_date, found.terms_paid_offset - (values.terms_paid_offset as number), values.payment_day as number);
+  const row = { ...values, start_date, category_id: keep(body.category_id, found.category_id), account_id: keep(body.account_id, found.account_id) };
   await runBatch(s.db, [updateStmt(s, TABLE, found.id, row)], mapDbError);
   return c.json({});
 });
@@ -116,7 +129,7 @@ loan.post("/loan-list", requireAuth, async (c) => {
   const s = scope(c);
   const result = await s.db
     .prepare(
-      `SELECT l.id, l.name, l.account_id, l.category_id, l.interest_rate, l.monthly_payment_amount, l.total_terms, l.terms_paid_offset, l.start_date,
+      `SELECT l.id, l.name, l.account_id, l.category_id, l.interest_rate, l.monthly_payment_amount, l.total_terms, l.terms_paid_offset, l.start_date, l.payment_day,
               k.name AS category_name, k.icon AS category_icon, g.color, a.name AS account_name,
               l.terms_paid_offset + (SELECT COUNT(*) FROM app_transaction t WHERE t.household_id = l.household_id AND t.ref_type = 'loan' AND t.ref_id = l.id AND t.is_active = 1) AS terms_paid
        FROM app_loan l
@@ -131,8 +144,8 @@ loan.post("/loan-list", requireAuth, async (c) => {
   const loans = result.results.map((l) => ({
     ...l,
     terms_left: l.total_terms - l.terms_paid,
-    payment_day: Number(l.start_date.slice(8)),
-    finish_date: addMonths(l.start_date, l.total_terms),
+    payment_day: dayOf(l),
+    finish_date: addMonths(l.start_date, l.total_terms, dayOf(l)),
   }));
   return c.json({ loans });
 });
