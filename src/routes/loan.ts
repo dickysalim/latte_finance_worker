@@ -6,7 +6,7 @@ import { requireAuth } from "../lib/auth";
 import { newId } from "../lib/crypto";
 import { runBatch } from "../lib/accounts";
 import { failOnFields, isMoney } from "../lib/validate";
-import { addMonths, isRealDate } from "../lib/dates";
+import { addMonths, cycleOf, isRealDate, loanSchedule } from "../lib/dates";
 import { calendarOf, categoryType, guardedTransactionStmt, insertStmt, nameUsed, requireAccount, requireRow, scope, sent, trimmed, updateStmt, type Scope } from "../lib/ledger";
 
 export const loan = new Hono<AppEnv>();
@@ -127,26 +127,40 @@ loan.post("/loan-delete", requireAuth, async (c) => {
 loan.post("/loan-list", requireAuth, async (c) => {
   await readBody(c, true);
   const s = scope(c);
+  const { today, startDay } = await calendarOf(s);
+  const cycle = cycleOf(today, startDay);
   const result = await s.db
     .prepare(
       `SELECT l.id, l.name, l.account_id, l.category_id, l.interest_rate, l.monthly_payment_amount, l.total_terms, l.terms_paid_offset, l.start_date, l.payment_day,
               k.name AS category_name, k.icon AS category_icon, g.color, a.name AS account_name,
-              l.terms_paid_offset + (SELECT COUNT(*) FROM app_transaction t WHERE t.household_id = l.household_id AND t.ref_type = 'loan' AND t.ref_id = l.id AND t.is_active = 1) AS terms_paid
+              l.terms_paid_offset + (SELECT COUNT(*) FROM app_transaction t WHERE t.household_id = l.household_id AND t.ref_type = 'loan' AND t.ref_id = l.id AND t.is_active = 1) AS terms_paid,
+              EXISTS (SELECT 1 FROM app_transaction t WHERE t.household_id = l.household_id AND t.ref_type = 'loan' AND t.ref_id = l.id AND t.is_active = 1
+                        AND t."date" BETWEEN ?2 AND ?3) AS paid,
+              (SELECT COALESCE(SUM(t.amount), 0) FROM app_transaction t WHERE t.household_id = l.household_id AND t.ref_type = 'loan' AND t.ref_id = l.id AND t.is_active = 1) AS paid_here
        FROM app_loan l
        JOIN app_transaction_category k ON k.household_id = l.household_id AND k.id = l.category_id
        JOIN app_transaction_group g ON g.household_id = k.household_id AND g.id = k.group_id
        JOIN app_financial_account a ON a.household_id = l.household_id AND a.id = l.account_id
-       WHERE l.household_id = ? AND l.is_active = 1
+       WHERE l.household_id = ?1 AND l.is_active = 1
        ORDER BY l.name COLLATE NOCASE, l.id`,
     )
-    .bind(s.hid)
-    .all<Row & { terms_paid: number }>();
-  const loans = result.results.map((l) => ({
-    ...l,
-    terms_left: l.total_terms - l.terms_paid,
-    payment_day: dayOf(l),
-    finish_date: addMonths(l.start_date, l.total_terms, dayOf(l)),
-  }));
+    .bind(s.hid, cycle.start, cycle.end)
+    .all<Row & { terms_paid: number; paid: number; paid_here: number }>();
+  const loans = result.results.map(({ paid_here, ...l }) => {
+    const day = dayOf(l);
+    const { due_date, terms_missed } = loanSchedule({ start: l.start_date, day, paid: l.terms_paid, total: l.total_terms, today });
+    return {
+      ...l,
+      terms_left: l.total_terms - l.terms_paid,
+      payment_day: day,
+      finish_date: addMonths(l.start_date, l.total_terms, day),
+      // Terms paid before the loan was added are taken at the monthly payment.
+      paid_amount: Math.round((l.terms_paid_offset * l.monthly_payment_amount + paid_here) * 100) / 100,
+      paid: l.paid === 1,
+      due_date,
+      terms_missed,
+    };
+  });
   return c.json({ loans });
 });
 

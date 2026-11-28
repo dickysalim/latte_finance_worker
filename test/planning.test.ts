@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addMonths, cycleOf, dueIn } from "../src/lib/dates";
+import { addMonths, cycleOf, dueIn, loanSchedule } from "../src/lib/dates";
 import { makeHarness } from "./flow";
 
 const { api, newHouseholdUser } = makeHarness();
@@ -125,6 +125,28 @@ describe("loan first payment date", () => {
     expect((await one()).start_date).toBe(first.start_date);
     await h.call("/loan-update", { id, terms_paid_offset: 13 });
     expect(await one()).toMatchObject({ start_date: addMonths(first.start_date, -1, 31), payment_day: 31 });
+  });
+});
+
+describe("loan schedule", () => {
+  const base = { start: "2026-01-09", day: 9, paid: 10, total: 36, today: "2026-11-20" };
+
+  it("counts the unpaid terms whose day has gone by, from the oldest", () => {
+    expect(loanSchedule(base)).toEqual({ due_date: "2026-11-09", terms_missed: 1 });
+    expect(loanSchedule({ ...base, paid: 8 })).toEqual({ due_date: "2026-09-09", terms_missed: 3 });
+    expect(loanSchedule({ ...base, paid: 11 })).toEqual({ due_date: "2026-12-09", terms_missed: 0 });
+    // The due day itself is not missed yet, and a finished loan misses nothing.
+    expect(loanSchedule({ ...base, today: "2026-11-09" }).terms_missed).toBe(0);
+    expect(loanSchedule({ ...base, paid: 36, total: 36, today: "2030-01-01" }).terms_missed).toBe(0);
+  });
+
+  it("comes with the list, with the amount paid", async () => {
+    const h = await household();
+    const id = await h.make("/loan-create", { name: "Car", account_id: h.bank, category_id: h.category, monthly_payment_amount: 10, total_terms: 36, payment_day: 9, terms_paid_offset: 12 });
+    const one = async () => (await h.call("/loan-list")).json.loans[0];
+    expect(await one()).toMatchObject({ terms_missed: 0, paid: false, paid_amount: 120 });
+    await h.call("/loan-pay", { loan_id: id, amount: 12.5 });
+    expect(await one()).toMatchObject({ terms_missed: 0, paid: true, paid_amount: 132.5 });
   });
 });
 

@@ -45,3 +45,13 @@ export const dueIn = (cycle: Cycle, day: number): string => {
   const first = dayOfMonth(y, m - 1, day);
   return first >= cycle.start ? first : dayOfMonth(y, m, day);
 };
+
+/**
+ * Where a loan stands against its schedule: term k (from 0) is due k months after `start`. `due_date` is the oldest
+ * unpaid term's, and `terms_missed` counts the unpaid terms whose day has gone by.
+ */
+export const loanSchedule = ({ start, day, paid, total, today }: { start: string; day: number; paid: number; total: number; today: string }) => {
+  let terms_missed = 0;
+  while (paid + terms_missed < total && addMonths(start, paid + terms_missed, day) < today) terms_missed++;
+  return { due_date: addMonths(start, Math.min(paid, total - 1), day), terms_missed };
+};

@@ -21,7 +21,8 @@ export async function calendarOf({ db, hid, now }: Scope) {
     .prepare("SELECT timezone, cycle_start_day FROM app_household_setting WHERE household_id = ?")
     .bind(hid)
     .first<{ timezone: string; cycle_start_day: number }>();
-  return { today: todayIn(s?.timezone ?? "Asia/Jakarta", now), startDay: s?.cycle_start_day ?? 1 };
+  const timezone = s?.timezone ?? "Asia/Jakarta";
+  return { today: todayIn(timezone, now), startDay: s?.cycle_start_day ?? 1, timezone };
 }
 
 export async function requireAccount({ db, hid }: Scope, id: unknown) {
