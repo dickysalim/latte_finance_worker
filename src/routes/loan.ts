@@ -45,11 +45,16 @@ function check(v: Values) {
 
 const dayOf = (l: Row) => l.payment_day ?? Number(l.start_date.slice(8));
 
-/** The first payment date: the next payment day from today, less one month for each term already paid. */
-const firstPayment = (today: string, day: number, paid: number) => {
+/**
+ * The first payment date: the next unpaid payment date, less one month for each term already paid.
+ * The user names that date, so the result does not depend on the day it is entered. Left out, it is the next one from today.
+ */
+const firstPayment = (today: string, day: number, paid: number, chosen: unknown) => {
   const thisMonth = addMonths(today, 0, day);
-  const next = thisMonth >= today ? thisMonth : addMonths(today, 1, day);
-  return addMonths(next, -paid, day);
+  const assumed = thisMonth >= today ? thisMonth : addMonths(today, 1, day);
+  const next = sent(chosen) ? chosen : assumed;
+  failOnFields({ next_due: isRealDate(next) && addMonths(next, 0, day) === next ? null : "Must be a payment date on the monthly due day" });
+  return addMonths(next as string, -paid, day);
 };
 
 const requireExpense = async (s: Scope, id: unknown) => {
@@ -80,7 +85,7 @@ loan.post("/loan-create", requireAuth, async (c) => {
   if (await nameUsed(s, TABLE, values.name, "")) throw conflict("loan_name_taken", "Loan name already used");
 
   const id = newId();
-  const start_date = firstPayment((await calendarOf(s)).today, values.payment_day as number, values.terms_paid_offset as number);
+  const start_date = firstPayment((await calendarOf(s)).today, values.payment_day as number, values.terms_paid_offset as number, body.next_due);
   await runBatch(s.db, [insertStmt(s, TABLE, { ...values, start_date, category_id: body.category_id, account_id: body.account_id }, id)], mapDbError);
   return c.json({ id }, 201);
 });
@@ -100,15 +105,18 @@ loan.post("/loan-update", requireAuth, async (c) => {
     payment_day: keep(body.payment_day, dayOf(found)),
   };
   check(values);
-  if ((values.total_terms as number) < (values.terms_paid_offset as number) + (await payments(s, found.id))) {
+  const paidHere = await payments(s, found.id);
+  if ((values.total_terms as number) < (values.terms_paid_offset as number) + paidHere) {
     throw conflict("loan_terms", "Fewer terms than already paid");
   }
   if (sent(body.category_id) && body.category_id !== found.category_id) await requireExpense(s, body.category_id);
   if (sent(body.account_id) && body.account_id !== found.account_id) await requireAccount(s, body.account_id);
   if (await nameUsed(s, TABLE, values.name, found.id)) throw conflict("loan_name_taken", "Loan name already used");
 
-  // The schedule moves only by what was changed, not by when the edit happens.
-  const start_date = addMonths(found.start_date, found.terms_paid_offset - (values.terms_paid_offset as number), values.payment_day as number);
+  // The schedule moves only by what was changed, not by when the edit happens, unless the user names the next unpaid date.
+  const start_date = sent(body.next_due)
+    ? firstPayment((await calendarOf(s)).today, values.payment_day as number, (values.terms_paid_offset as number) + paidHere, body.next_due)
+    : addMonths(found.start_date, found.terms_paid_offset - (values.terms_paid_offset as number), values.payment_day as number);
   const row = { ...values, start_date, category_id: keep(body.category_id, found.category_id), account_id: keep(body.account_id, found.account_id) };
   await runBatch(s.db, [updateStmt(s, TABLE, found.id, row)], mapDbError);
   return c.json({});
@@ -171,11 +179,13 @@ loan.post("/loan-pay", requireAuth, async (c) => {
   const found = await requireRow<Row>(s, TABLE, body.loan_id, GONE);
   const date = body.date ?? (await calendarOf(s)).today;
   const amount = body.amount ?? found.monthly_payment_amount;
+  // This payment only: the loan keeps its own account.
+  const accountId = body.account_id ?? found.account_id;
   failOnFields({
     amount: isMoney(amount, 0.01) ? null : "Amount must be more than 0, with at most 2 decimals",
     date: isRealDate(date) ? null : "Date must be YYYY-MM-DD",
   });
-  await requireAccount(s, found.account_id);
+  await requireAccount(s, accountId);
 
   const id = newId();
   const [saved] = await runBatch(
@@ -184,7 +194,7 @@ loan.post("/loan-pay", requireAuth, async (c) => {
       guardedTransactionStmt(
         s,
         id,
-        { date, name: found.name, amount, category_id: found.category_id, account_id: found.account_id, transaction_type: "expense", ref_type: "loan", ref_id: found.id },
+        { date, name: found.name, amount, category_id: found.category_id, account_id: accountId, transaction_type: "expense", ref_type: "loan", ref_id: found.id },
         "(SELECT COUNT(*) FROM app_transaction WHERE household_id = ? AND ref_type = 'loan' AND ref_id = ? AND is_active = 1) < ?",
         [s.hid, found.id, found.total_terms - found.terms_paid_offset],
       ),

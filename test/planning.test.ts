@@ -1,3 +1,4 @@
+import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { addMonths, cycleOf, dueIn, loanSchedule } from "../src/lib/dates";
 import { makeHarness } from "./flow";
@@ -125,6 +126,52 @@ describe("loan first payment date", () => {
     expect((await one()).start_date).toBe(first.start_date);
     await h.call("/loan-update", { id, terms_paid_offset: 13 });
     expect(await one()).toMatchObject({ start_date: addMonths(first.start_date, -1, 31), payment_day: 31 });
+  });
+});
+
+describe("loan next payment date", () => {
+  it("takes any month's payment date, and no other day", async () => {
+    const h = await household();
+    const { timezone } = (await h.call("/setting-get")).json;
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: timezone }).format(new Date());
+    const base = { account_id: h.bank, category_id: h.category, monthly_payment_amount: 10, total_terms: 36, terms_paid_offset: 12, payment_day: 15 };
+    const bad = await h.call("/loan-create", { ...base, name: "Bad", next_due: addMonths(today, 0, 16) });
+    expect(bad.json.error.fields.next_due).toBe("Must be a payment date on the monthly due day");
+    for (const months of [-3, 0, 1]) {
+      const chosen = addMonths(today, months, 15);
+      const id = await h.make("/loan-create", { ...base, name: `Loan ${months}`, next_due: chosen });
+      const loan = (await h.call("/loan-list")).json.loans.find((l: { id: string }) => l.id === id);
+      expect(loan).toMatchObject({ start_date: addMonths(chosen, -12, 15), due_date: chosen, terms_missed: months < 0 ? expect.any(Number) : chosen < today ? 1 : 0 });
+    }
+  });
+});
+
+describe("loan edit of the next payment date", () => {
+  it("counts the payments made here, and leaves the dates alone when it is not said", async () => {
+    const h = await household();
+    const { timezone } = (await h.call("/setting-get")).json;
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: timezone }).format(new Date());
+    const id = await h.make("/loan-create", { name: "Car", account_id: h.bank, category_id: h.category, monthly_payment_amount: 10, total_terms: 36, payment_day: 15, terms_paid_offset: 2 });
+    await h.make("/loan-pay", { loan_id: id });
+    const one = async () => (await h.call("/loan-list")).json.loans[0];
+    const before = (await one()).start_date;
+    await h.call("/loan-update", { id, name: "Van" });
+    expect((await one()).start_date).toBe(before);
+    const next = addMonths(today, 1, 15);
+    expect((await h.call("/loan-update", { id, next_due: next })).status).toBe(200);
+    expect(await one()).toMatchObject({ start_date: addMonths(next, -3, 15), due_date: next });
+  });
+});
+
+describe("loan payment account", () => {
+  it("is the loan's own unless another is chosen for that payment", async () => {
+    const h = await household();
+    const other = await h.make("/account-create", { name: "Other", type: "bank_account", opening_balance: 100 });
+    const id = await h.make("/loan-create", { name: "Car", account_id: h.bank, category_id: h.category, monthly_payment_amount: 10, total_terms: 36, payment_day: 15 });
+    const paid = await h.make("/loan-pay", { loan_id: id, account_id: other });
+    const row = await env.DB.prepare("SELECT account_id FROM app_transaction WHERE id = ?").bind(paid).first();
+    expect(row).toEqual({ account_id: other });
+    expect((await h.call("/loan-list")).json.loans[0].account_id).toBe(h.bank);
   });
 });
 
