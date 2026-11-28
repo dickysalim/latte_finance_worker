@@ -22,12 +22,12 @@ type Row = {
   amount: number;
   category_id: string;
   account_id: string;
-  auto_debit: number;
+  auto_settle: number;
   start_date: string;
   end_date: string | null;
 };
 
-type Values = Record<"name" | "description" | "recurring_day" | "amount" | "auto_debit" | "start_date" | "end_date", unknown>;
+type Values = Record<"name" | "description" | "recurring_day" | "amount" | "auto_settle" | "start_date" | "end_date", unknown>;
 
 function check(v: Values) {
   const name = v.name as string;
@@ -37,7 +37,7 @@ function check(v: Values) {
     description: (v.description as string).length <= 500 ? null : "Description is at most 500 characters",
     recurring_day: Number.isInteger(day) && day >= 1 && day <= 31 ? null : "Day must be 1 to 31",
     amount: isMoney(v.amount, 0) ? null : "Amount must be 0 or more, with at most 2 decimals",
-    auto_debit: typeof v.auto_debit === "boolean" ? null : "Must be true or false",
+    auto_settle: typeof v.auto_settle === "boolean" ? null : "Must be true or false",
     start_date: isRealDate(v.start_date) ? null : "Date must be YYYY-MM-DD",
     end_date:
       v.end_date === null ? null : !isRealDate(v.end_date) ? "Date must be YYYY-MM-DD" : (v.end_date as string) < (v.start_date as string) ? "End date cannot be before the start date" : null,
@@ -53,7 +53,7 @@ recurring.post("/recurring-create", requireAuth, async (c) => {
     description: trimmed(body.description),
     recurring_day: body.recurring_day,
     amount: body.amount ?? 0,
-    auto_debit: body.auto_debit ?? false,
+    auto_settle: body.auto_settle ?? false,
     start_date: body.start_date ?? (await calendarOf(s)).today,
     end_date: body.end_date || null,
   };
@@ -63,7 +63,7 @@ recurring.post("/recurring-create", requireAuth, async (c) => {
   if (await nameUsed(s, TABLE, values.name, "")) throw conflict("recurring_name_taken", "Recurring name already used");
 
   const id = newId();
-  const row = { ...values, auto_debit: values.auto_debit ? 1 : 0, category_id: body.category_id, account_id: body.account_id };
+  const row = { ...values, auto_settle: values.auto_settle ? 1 : 0, category_id: body.category_id, account_id: body.account_id };
   await runBatch(s.db, [insertStmt(s, TABLE, row, id)], mapDbError);
   return c.json({ id }, 201);
 });
@@ -79,7 +79,7 @@ recurring.post("/recurring-update", requireAuth, async (c) => {
     description: sent(body.description) ? trimmed(body.description) : found.description,
     recurring_day: keep(body.recurring_day, found.recurring_day),
     amount: keep(body.amount, found.amount),
-    auto_debit: keep(body.auto_debit, found.auto_debit === 1),
+    auto_settle: keep(body.auto_settle, found.auto_settle === 1),
     start_date: keep(body.start_date, found.start_date),
     // Left out keeps it; null or empty takes it away.
     end_date: body.end_date === undefined ? found.end_date : body.end_date || null,
@@ -95,7 +95,7 @@ recurring.post("/recurring-update", requireAuth, async (c) => {
 
   const row = {
     ...values,
-    auto_debit: values.auto_debit ? 1 : 0,
+    auto_settle: values.auto_settle ? 1 : 0,
     category_id: keep(body.category_id, found.category_id),
     account_id: keep(body.account_id, found.account_id),
   };
@@ -120,7 +120,7 @@ recurring.post("/recurring-list", requireAuth, async (c) => {
   const cycle = cycleOf(today, startDay);
   const result = await s.db
     .prepare(
-      `SELECT r.id, r.name, r.description, r.recurring_day, r.amount, r.category_id, r.account_id, r.auto_debit, r.start_date, r.end_date,
+      `SELECT r.id, r.name, r.description, r.recurring_day, r.amount, r.category_id, r.account_id, r.auto_settle, r.start_date, r.end_date,
               g.type AS kind, k.name AS category_name, k.icon AS category_icon, g.color, a.name AS account_name,
               EXISTS (SELECT 1 FROM app_transaction t WHERE t.household_id = r.household_id AND t.ref_type = 'recurring' AND t.ref_id = r.id
                         AND t.is_active = 1 AND t."date" BETWEEN ?2 AND ?3) AS paid
@@ -138,7 +138,10 @@ recurring.post("/recurring-list", requireAuth, async (c) => {
     .map((r) => {
       const due_date = dueIn(cycle, r.recurring_day);
       const state: keyof typeof order = r.start_date > today ? "upcoming" : r.end_date !== null && due_date > r.end_date ? "ended" : "active";
-      return { ...r, auto_debit: r.auto_debit === 1, paid: r.paid === 1, due_date, state };
+      const paid = r.paid === 1;
+      // The due day has gone by unpaid. A day before the start date was never owed.
+      const overdue = state === "active" && !paid && due_date < today && due_date >= r.start_date;
+      return { ...r, auto_settle: r.auto_settle === 1, paid, due_date, state, overdue };
     })
     .sort((a, b) => order[a.state] - order[b.state] || a.due_date.localeCompare(b.due_date) || a.name.localeCompare(b.name));
   return c.json({ recurring: items });

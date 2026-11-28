@@ -475,22 +475,22 @@ describe("app_credit_card_bill", () => {
 
 describe("app_recurring_transaction", () => {
   const ins = async (c: { hh: string; owner: string }, over: Record<string, unknown> = {}) => {
-    const v = { recurring_day: 5, name: `rec ${nextN()}`, amount: 0, auto_debit: 0, start_date: "2026-11-05", ...over };
+    const v = { recurring_day: 5, name: `rec ${nextN()}`, amount: 0, auto_settle: 0, start_date: "2026-11-05", ...over };
     const category = (over.category_id as string) ?? (await seedCategory(c)).id;
     const account = (over.account_id as string) ?? (await seedAccount(c));
-    return run("INSERT INTO app_recurring_transaction (created_by, household_id, updated_by, recurring_day, name, amount, category_id, account_id, auto_debit, start_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", c.owner, c.hh, c.owner, v.recurring_day, v.name, v.amount, category, account, v.auto_debit, v.start_date);
+    return run("INSERT INTO app_recurring_transaction (created_by, household_id, updated_by, recurring_day, name, amount, category_id, account_id, auto_settle, start_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", c.owner, c.hh, c.owner, v.recurring_day, v.name, v.amount, category, account, v.auto_settle, v.start_date);
   };
   it("valid insert passes (amount 0 = varies); income category allowed", async () => {
     const c = await seedHousehold();
     await ins(c);
     await ins(c, { category_id: (await seedCategory(c, "income")).id, amount: 5000000 });
   });
-  it("recurring_day 1..31; amount >= 0; auto_debit 0/1; start_date real", async () => {
+  it("recurring_day 1..31; amount >= 0; auto_settle 0/1; start_date real", async () => {
     const c = await seedHousehold();
     await rejects(ins(c, { recurring_day: 0 }), /CHECK/);
     await rejects(ins(c, { recurring_day: 32 }), /CHECK/);
     await rejects(ins(c, { amount: -1 }), /CHECK/);
-    await rejects(ins(c, { auto_debit: 2 }), /CHECK/);
+    await rejects(ins(c, { auto_settle: 2 }), /CHECK/);
     await rejects(ins(c, { start_date: "2026-04-31" }), /CHECK/);
   });
   it("name rules; unique while active", async () => {

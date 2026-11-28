@@ -78,6 +78,16 @@ describe("recurring dates", () => {
     expect((await states())[0]).toEqual(["Open", "active", "2099-12-31"]);
     expect((await h.call("/recurring-update", { id: open, end_date: null })).status).toBe(200);
     expect((await states())[0]).toEqual(["Open", "active", null]);
+
+    // Late only when active, unpaid, past the due day, and that day was not before the start.
+    const { timezone } = (await h.call("/setting-get")).json;
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: timezone }).format(new Date());
+    const rows = (await h.call("/recurring-list")).json.recurring;
+    const row = (name: string) => rows.find((r: any) => r.name === name);
+    expect([row("Later").overdue, row("Old").overdue]).toEqual([false, false]);
+    expect(row("Open").overdue).toBe(row("Open").due_date < today);
+    await h.call("/recurring-update", { id: open, start_date: today });
+    expect((await h.call("/recurring-list")).json.recurring.find((r: any) => r.id === open).overdue).toBe(false);
   });
 });
 
