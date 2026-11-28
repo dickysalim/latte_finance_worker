@@ -415,12 +415,12 @@ describe("app_budget", () => {
     await ins(c, { group_id: grp });
     await rejects(ins(c, { group_id: grp }), /UNIQUE/);
   });
-  it("period_type known; end_date required for date_range, NULL for monthly_cycle", async () => {
+  it("period_type known; end_date required for date_range, optional for monthly_cycle", async () => {
     const c = await seedHousehold();
     const cat = await seedCategory(c);
     await rejects(ins(c, { category_id: cat.id, period_type: "weekly" }), /CHECK/);
     await rejects(ins(c, { category_id: cat.id, period_type: "date_range" }), /CHECK/);
-    await rejects(ins(c, { category_id: cat.id, end_date: "2026-12-31" }), /CHECK/);
+    await ins(c, { category_id: cat.id, end_date: "2026-12-31" });
   });
   it("dates are real; end_date >= start_date", async () => {
     const c = await seedHousehold();

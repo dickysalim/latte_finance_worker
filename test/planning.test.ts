@@ -223,9 +223,9 @@ describe("budget", () => {
     const monthly = { category_id: h.category, period_type: "monthly_cycle", start_date: "2026-11-01", amount: 5000 };
     const id = await h.make("/budget-create", monthly);
     await h.make("/budget-create", { group_id: h.expense.id, period_type: "date_range", start_date: "2020-01-01", end_date: "2040-01-01", amount: 9000, paid_offset: 100 });
-    expect((await h.call("/budget-create", monthly)).json.error.message).toBe("A monthly budget already exists, edit it");
+    expect((await h.call("/budget-create", monthly)).json.error.message).toBe("A monthly budget already exists for these months, edit it");
     expect((await h.call("/budget-create", { ...monthly, category_id: h.salary })).json.error.message).toBe("Budgets are for expenses only");
-    expect((await h.call("/budget-create", { ...monthly, end_date: "2026-12-01" })).status).toBe(422);
+    expect((await h.call("/budget-create", { ...monthly, end_date: "2026-10-01" })).status).toBe(422);
     const rent = await h.make("/recurring-create", { name: "Rent", recurring_day: 5, amount: 250, category_id: h.category, account_id: h.bank });
     expect((await h.call("/recurring-pay", { id: rent })).status).toBe(201);
     const budgets = (await h.call("/budget-list")).json.budgets;
@@ -233,5 +233,22 @@ describe("budget", () => {
     expect((await h.call("/budget-update", { id, period_type: "date_range" })).json.error.message).toBe("The target of a budget cannot change");
     expect((await h.call("/budget-update", { id, amount: 6000 })).status).toBe(200);
     expect((await h.call("/budget-delete", { id })).status).toBe(200);
+  });
+});
+
+describe("monthly budget dates", () => {
+  it("repeats until its end date, and lets another follow it", async () => {
+    const h = await household();
+    const monthly = { category_id: h.category, period_type: "monthly_cycle", start_date: "2020-01-01", amount: 5000 };
+    const first = await h.make("/budget-create", monthly);
+    expect((await h.call("/budget-create", { ...monthly, start_date: "2040-01-01" })).status).toBe(409);
+    expect((await h.call("/budget-update", { id: first, end_date: "2020-06-30" })).status).toBe(200);
+    const next = await h.make("/budget-create", { ...monthly, start_date: "2040-01-01" });
+    const list = async () => (await h.call("/budget-list")).json.budgets.map((b: any) => [b.id, b.state, b.end_date]);
+    expect(await list()).toEqual([[first, "ended", "2020-06-30"], [next, "upcoming", null]]);
+    expect((await h.call("/budget-update", { id: first, end_date: null })).status).toBe(409);
+    expect((await h.call("/budget-delete", { id: next })).status).toBe(200);
+    expect((await h.call("/budget-update", { id: first, end_date: null })).status).toBe(200);
+    expect(await list()).toEqual([[first, "active", null]]);
   });
 });
