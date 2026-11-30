@@ -6,7 +6,7 @@ import { requireAuth } from "../lib/auth";
 import { newId } from "../lib/crypto";
 import { runBatch } from "../lib/accounts";
 import { failOnFields, requiredString, isMoney } from "../lib/validate";
-import { todayIn } from "../lib/dates";
+import { isRealDate, todayIn } from "../lib/dates";
 import { ACCOUNT_ICON_SQL, isAccountIcon } from "../lib/icons";
 import { LEND_BORROW_REMAINING } from "./lend-borrow";
 
@@ -44,6 +44,27 @@ account.post("/account-list", requireAuth, async (c) => {
     .bind(hid, includeDeleted ? 1 : 0)
     .all<AccountRow>();
   return c.json({ accounts: result.results.map((a) => ({ ...a, is_active: a.is_active === 1 })) });
+});
+
+// ------------------------------------------------------------------ /account-changes
+// What the active accounts gained or lost on each date from `from` on, savings apart, with the signs of /account-list.
+// Opening balances are left out: adding an account is not a gain.
+account.post("/account-changes", requireAuth, async (c) => {
+  const body = await readBody(c, true);
+  const hid = c.get("auth").hid;
+  if (!hid) throw forbidden("Please complete first login first");
+  failOnFields({ from: isRealDate(body.from) ? null : "Date must be YYYY-MM-DD" });
+  const result = await c.env.DB.prepare(
+    `SELECT t."date" AS date, a.type = 'saving_account' AS saving,
+            ROUND(SUM(CASE WHEN t.transaction_type IN ('income', 'adjust_up', 'transfer_in', 'debt_in') THEN t.amount ELSE -t.amount END), 2) AS change
+     FROM app_transaction t JOIN app_financial_account a ON a.household_id = t.household_id AND a.id = t.account_id
+     WHERE t.household_id = ? AND t.is_active = 1 AND a.is_active = 1 AND t.transaction_type <> 'initial' AND t."date" >= ?
+     GROUP BY t."date", saving
+     ORDER BY t."date", saving`,
+  )
+    .bind(hid, body.from)
+    .all<{ date: string; saving: number; change: number }>();
+  return c.json({ changes: result.results.map((r) => ({ ...r, saving: r.saving === 1 })) });
 });
 
 const TYPES = ["bank_account", "saving_account", "credit_card"] as const;

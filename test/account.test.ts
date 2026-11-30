@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { insertTransaction, row, run, seedAccount, seedCard } from "./helpers";
+import { insertTransaction, row, run, seedAccount, seedCard, uid } from "./helpers";
 import { makeHarness } from "./flow";
 
 const { api, newHouseholdUser } = makeHarness();
@@ -37,6 +37,39 @@ describe("/account-list", () => {
     expect(await names({})).toEqual([]);
     expect(await names({ include_deleted: true })).toEqual(["Gone"]);
     expect(await row("SELECT 1 FROM app_financial_account WHERE name = 'Theirs'")).not.toBeNull();
+  });
+});
+
+describe("/account-changes", () => {
+  it("sums each date's changes, savings apart, without opening balances or other households", async () => {
+    const u = await newHouseholdUser(email(), uname());
+    const other = await newHouseholdUser(email(), uname());
+    const c = { hh: u.household, owner: u.id };
+    const bank = await seedAccount(c, { name: "Bank", type: "bank_account" });
+    const save = uid();
+    await run(
+      "INSERT INTO app_financial_account (id, created_by, household_id, updated_by, name, type, target_saving) VALUES (?, ?, ?, ?, 'Save', 'saving_account', 0)",
+      save, c.owner, c.hh, c.owner,
+    );
+    const theirs = { hh: other.household, owner: other.id };
+    await insertTransaction(theirs, { account_id: await seedAccount(theirs, { name: "Theirs" }), transaction_type: "adjust_up", amount: 9, date: "2026-03-02" });
+    await insertTransaction(c, { account_id: bank, transaction_type: "initial", amount: 1000, exclude_from_pnl: 1, date: "2026-03-02" });
+    await insertTransaction(c, { account_id: bank, transaction_type: "adjust_up", amount: 500, date: "2026-02-28" });
+    await insertTransaction(c, { account_id: bank, transaction_type: "adjust_up", amount: 300, date: "2026-03-02" });
+    await insertTransaction(c, { account_id: bank, transaction_type: "adjust_down", amount: 100, date: "2026-03-02" });
+    await insertTransaction(c, { account_id: save, transaction_type: "adjust_down", amount: 50, date: "2026-03-02" });
+    const res = await api("/account-changes", { from: "2026-03-01" }, { token: u.access });
+    expect(res.status).toBe(200);
+    expect(res.json.changes).toEqual([
+      { date: "2026-03-02", saving: false, change: 200 },
+      { date: "2026-03-02", saving: true, change: -50 },
+    ]);
+  });
+
+  it("needs a login and a date", async () => {
+    expect((await api("/account-changes", { from: "2026-03-01" })).status).toBe(401);
+    const u = await newHouseholdUser(email(), uname());
+    expect((await api("/account-changes", {}, { token: u.access })).status).toBe(422);
   });
 });
 
