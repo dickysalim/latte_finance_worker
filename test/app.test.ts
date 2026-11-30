@@ -575,10 +575,10 @@ describe("app_household_setting", () => {
 });
 
 describe("schema inventory", () => {
-  it("has the 17 tables from table_design", async () => {
+  it("has the 18 tables from table_design", async () => {
     const names = (await rows<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'tenant_%' OR type = 'table' AND name LIKE 'app_%' ORDER BY name")).map((r) => r.name);
     expect(names).toEqual([
-      "app_budget", "app_credit_card_bill", "app_financial_account", "app_household_setting", "app_loan", "app_recurring_transaction",
+      "app_budget", "app_budget_adjustment_cycle", "app_credit_card_bill", "app_financial_account", "app_household_setting", "app_loan", "app_recurring_transaction",
       "app_transaction", "app_transaction_category", "app_transaction_group",
       "tenant_household", "tenant_household_member", "tenant_user", "tenant_user_email_verification", "tenant_user_invite",
       "tenant_user_login", "tenant_user_password_reset", "tenant_user_session",

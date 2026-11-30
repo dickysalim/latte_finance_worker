@@ -6,13 +6,16 @@ import { requireAuth } from "../lib/auth";
 import { newId } from "../lib/crypto";
 import { runBatch } from "../lib/accounts";
 import { failOnFields, isMoney } from "../lib/validate";
-import { cycleOf, isRealDate } from "../lib/dates";
+import { addMonths, cycleOf, isRealDate, type Cycle } from "../lib/dates";
 import { calendarOf, categoryType, insertStmt, requireRow, scope, sent, updateStmt, type Scope } from "../lib/ledger";
 
 export const budget = new Hono<AppEnv>();
 
 const TABLE = "app_budget";
 const GONE = "Budget not found";
+const CYCLES = "app_budget_adjustment_cycle";
+/** The most cycles of one budget that are listed or kept. */
+const MAX_CYCLES = 120;
 
 type Row = {
   id: string;
@@ -71,6 +74,56 @@ async function refuseShared({ db, hid }: Scope, startDay: number, column: string
   if (shared) throw conflict("budget_exists", "A monthly budget already exists for these months, edit it");
 }
 
+/** The name a cycle is stored under: the first day of the month it starts in. */
+const monthOf = (cycle: Cycle) => `${cycle.start.slice(0, 7)}-01`;
+const previous = (cycle: Cycle, startDay: number) => cycleOf(addMonths(cycle.start, -1, startDay), startDay);
+
+/** The cycles from `last` back to `first`, newest first. */
+function cyclesBack(first: Cycle, last: Cycle, startDay: number) {
+  const found: Cycle[] = [];
+  for (let c = last; c.start >= first.start && found.length < MAX_CYCLES; c = previous(c, startDay)) found.push(c);
+  return found;
+}
+
+/** A budget's cycles up to `until`, newest first, none past its end. */
+function cyclesOf(b: Row, until: Cycle, startDay: number) {
+  const end = b.end_date ? cycleOf(b.end_date, startDay) : null;
+  return cyclesBack(cycleOf(b.start_date, startDay), end && end.start < until.start ? end : until, startDay);
+}
+
+type Own = { id: string; budget_id: string; cycle_month: string; amount: number; adjusted: number };
+
+/** The cycles that have an amount of their own, found by budget and month. */
+async function ownAmounts({ db, hid }: Scope) {
+  const found = await db
+    .prepare(`SELECT id, budget_id, cycle_month, amount, adjusted FROM ${CYCLES} WHERE household_id = ? AND is_active = 1`)
+    .bind(hid)
+    .all<Own>();
+  return new Map(found.results.map((o) => [`${o.budget_id} ${o.cycle_month}`, o]));
+}
+
+/** A kept amount only counts for a past cycle; a member's adjustment always counts. */
+function amountIn(b: Row, own: Map<string, Own>, cycle: Cycle, current: Cycle) {
+  const o = b.period_type === "monthly_cycle" ? own.get(`${b.id} ${monthOf(cycle)}`) : undefined;
+  const counts = o && (o.adjusted || monthOf(cycle) < monthOf(current));
+  return { amount: counts ? o.amount : b.amount, adjusted: !!(counts && o.adjusted) };
+}
+
+const money = (n: number) => Math.round(n * 100) / 100;
+
+/** What was spent on a budget's target in each of the date windows. */
+async function spentIn({ db, hid }: Scope, wanted: { b: Row; window: Cycle }[]) {
+  if (!wanted.length) return [];
+  const stmt = db.prepare(
+    `SELECT COALESCE(SUM(t.amount), 0) AS total FROM app_transaction t
+     JOIN app_transaction_category tk ON tk.household_id = t.household_id AND tk.id = t.category_id
+     WHERE t.household_id = ?1 AND t.is_active = 1 AND t.transaction_type = 'expense' AND t.exclude_from_pnl = 0
+       AND (tk.id = ?2 OR tk.group_id = ?3) AND t."date" BETWEEN ?4 AND ?5`,
+  );
+  const totals = await db.batch<{ total: number }>(wanted.map(({ b, window }) => stmt.bind(hid, b.category_id, b.group_id, window.start, window.end)));
+  return totals.map((t) => t.results[0]!.total);
+}
+
 // ------------------------------------------------------------------ /budget-create
 budget.post("/budget-create", requireAuth, async (c) => {
   const body = await readBody(c);
@@ -112,12 +165,74 @@ budget.post("/budget-update", requireAuth, async (c) => {
     paid_offset: sent(body.paid_offset) ? body.paid_offset : found.paid_offset,
   };
   check(found.period_type, values);
+  const keep = [];
   if (found.period_type === "monthly_cycle") {
     const column = found.category_id ? "category_id" : "group_id";
-    await refuseShared(s, (await calendarOf(s)).startDay, column, found[column], values, found.id);
+    const { today, startDay } = await calendarOf(s);
+    await refuseShared(s, startDay, column, found[column], values, found.id);
+    // A new amount counts from this cycle on: past cycles keep the old one.
+    if (values.amount !== found.amount) {
+      const own = await ownAmounts(s);
+      for (const cycle of cyclesOf(found, previous(cycleOf(today, startDay), startDay), startDay)) {
+        if (own.has(`${found.id} ${monthOf(cycle)}`)) continue;
+        keep.push(insertStmt(s, CYCLES, { budget_id: found.id, cycle_month: monthOf(cycle), amount: found.amount, adjusted: 0 }));
+      }
+    }
   }
-  await runBatch(s.db, [updateStmt(s, TABLE, found.id, values)], mapDbError);
+  await runBatch(s.db, [...keep, updateStmt(s, TABLE, found.id, values)], mapDbError);
   return c.json({});
+});
+
+// ------------------------------------------------------------------ /budget-adjust
+// Sets the amount of the current cycle only. A null amount goes back to the budget's own.
+budget.post("/budget-adjust", requireAuth, async (c) => {
+  const body = await readBody(c);
+  const s = scope(c);
+  const found = await requireRow<Row>(s, TABLE, body.id, GONE);
+  const amount = body.amount;
+  failOnFields({ amount: amount === null || isMoney(amount, 0.01) ? null : "Amount must be more than 0, with at most 2 decimals" });
+  if (found.period_type !== "monthly_cycle") throw conflict("budget_range", "Only a monthly budget can be adjusted");
+  const { today, startDay } = await calendarOf(s);
+  const current = cycleOf(today, startDay);
+  if (cyclesOf(found, current, startDay)[0]?.start !== current.start) throw conflict("budget_not_running", "This budget does not cover the current cycle");
+
+  const old = (await ownAmounts(s)).get(`${found.id} ${monthOf(current)}`);
+  const writes = old ? [updateStmt(s, CYCLES, old.id, { is_active: 0 })] : [];
+  if (amount !== null && amount !== found.amount) {
+    writes.push(insertStmt(s, CYCLES, { budget_id: found.id, cycle_month: monthOf(current), amount, adjusted: 1 }));
+  }
+  if (writes.length) await runBatch(s.db, writes, mapDbError);
+  return c.json({});
+});
+
+// ------------------------------------------------------------------ /budget-history
+// Each cycle of a budget up to the current one, newest first.
+budget.post("/budget-history", requireAuth, async (c) => {
+  const body = await readBody(c);
+  const s = scope(c);
+  const found = await requireRow<Row>(s, TABLE, body.id, GONE);
+  const { today, startDay } = await calendarOf(s);
+  const current = cycleOf(today, startDay);
+  const range = found.period_type === "date_range";
+  const own = await ownAmounts(s);
+  // A date range only counts the days inside it.
+  const wanted = cyclesOf(found, current, startDay).map((cycle) => ({
+    b: found,
+    cycle,
+    window: range
+      ? { start: cycle.start > found.start_date ? cycle.start : found.start_date, end: cycle.end < found.end_date! ? cycle.end : found.end_date! }
+      : cycle,
+  }));
+  const spent = await spentIn(s, wanted);
+  const months = wanted.map(({ cycle, window }, i) => ({
+    cycle_month: monthOf(cycle),
+    start: window.start,
+    end: window.end,
+    current: cycle.start === current.start,
+    ...amountIn(found, own, cycle, current),
+    spent: money(spent[i]!),
+  }));
+  return c.json({ months });
 });
 
 // ------------------------------------------------------------------ /budget-delete
@@ -163,19 +278,12 @@ budget.post("/budget-list", requireAuth, async (c) => {
     return { b, state: "active", window: cycle };
   });
 
-  const spentIn = s.db.prepare(
-    `SELECT COALESCE(SUM(t.amount), 0) AS total FROM app_transaction t
-     JOIN app_transaction_category tk ON tk.household_id = t.household_id AND tk.id = t.category_id
-     WHERE t.household_id = ?1 AND t.is_active = 1 AND t.transaction_type = 'expense' AND t.exclude_from_pnl = 0
-       AND (tk.id = ?2 OR tk.group_id = ?3) AND t."date" BETWEEN ?4 AND ?5`,
-  );
-  const totals = rows.length
-    ? await s.db.batch<{ total: number }>(rows.map(({ b, window }) => spentIn.bind(s.hid, b.category_id, b.group_id, window.start, window.end)))
-    : [];
-  const money = (n: number) => Math.round(n * 100) / 100;
-  const budgets = rows.map(({ b, state }, i) => {
-    const spent = money(b.paid_offset + totals[i]!.results[0]!.total);
-    return { ...b, state, spent, remaining: money(b.amount - spent) };
+  const own = await ownAmounts(s);
+  const totals = await spentIn(s, rows);
+  const budgets = rows.map(({ b, state, window }, i) => {
+    const spent = money(b.paid_offset + totals[i]!);
+    const { amount: cycle_amount, adjusted } = amountIn(b, own, window, cycle);
+    return { ...b, state, cycle_amount, adjusted, spent, remaining: money(cycle_amount - spent) };
   });
   return c.json({ budgets, cycle });
 });

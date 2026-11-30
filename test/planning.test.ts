@@ -252,3 +252,34 @@ describe("monthly budget dates", () => {
     expect(await list()).toEqual([[first, "active", null]]);
   });
 });
+
+describe("budget cycles", () => {
+  it("adjusts the current cycle only, and keeps past cycles when the amount changes", async () => {
+    const h = await household();
+    const month = (offset: number) => `${addMonths(new Date().toISOString().slice(0, 8) + "01", offset)}`;
+    const id = await h.make("/budget-create", { category_id: h.category, period_type: "monthly_cycle", start_date: month(-2), amount: 5000 });
+    const history = async () => (await h.call("/budget-history", { id })).json.months.map((m: any) => [m.current, m.amount, m.adjusted]);
+    const listed = async () => (await h.call("/budget-list")).json.budgets.map((b: any) => [b.amount, b.cycle_amount, b.adjusted, b.remaining]);
+
+    expect((await h.call("/budget-adjust", { id, amount: 0 })).status).toBe(422);
+    expect((await h.call("/budget-adjust", { id, amount: 7000 })).status).toBe(200);
+    expect((await h.call("/budget-adjust", { id, amount: 7500 })).status).toBe(200);
+    expect(await listed()).toEqual([[5000, 7500, true, 7500]]);
+
+    expect((await h.call("/budget-update", { id, amount: 6000 })).status).toBe(200);
+    expect(await history()).toEqual([[true, 7500, true], [false, 5000, false], [false, 5000, false]]);
+    expect((await h.call("/budget-adjust", { id, amount: null })).status).toBe(200);
+    expect(await history()).toEqual([[true, 6000, false], [false, 5000, false], [false, 5000, false]]);
+  });
+
+  it("splits a date range by cycle and cannot adjust it, nor a budget not running", async () => {
+    const h = await household();
+    const range = await h.make("/budget-create", { category_id: h.category, period_type: "date_range", start_date: "2020-01-15", end_date: "2020-03-10", amount: 900 });
+    const months = (await h.call("/budget-history", { id: range })).json.months;
+    expect(months.map((m: any) => [m.start, m.end])).toEqual([["2020-03-01", "2020-03-10"], ["2020-02-01", "2020-02-29"], ["2020-01-15", "2020-01-31"]]);
+    expect((await h.call("/budget-adjust", { id: range, amount: 1 })).json.error.message).toBe("Only a monthly budget can be adjusted");
+    const later = await h.make("/budget-create", { category_id: h.category, period_type: "monthly_cycle", start_date: "2040-01-01", amount: 5 });
+    expect((await h.call("/budget-history", { id: later })).json.months).toEqual([]);
+    expect((await h.call("/budget-adjust", { id: later, amount: 1 })).json.error.message).toBe("This budget does not cover the current cycle");
+  });
+});
