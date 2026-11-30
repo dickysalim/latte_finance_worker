@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { rows } from "./helpers";
+import { rows, run } from "./helpers";
 import { makeHarness } from "./flow";
 
 const { api, newHouseholdUser } = makeHarness();
@@ -82,13 +82,29 @@ describe("/transaction-update", () => {
     const { id } = (await t.post("/transaction-create", { ...t.base, type: "expense", category_id: t.category("expense"), account_id: t.bank, flagged: true })).json;
     expect((await t.post("/transaction-update", { id, amount: 40, name: "Dinner" })).status).toBe(200);
     expect(await t.balance(t.bank)).toBe(960);
-    expect((await t.post("/transaction-list", { id })).json.transactions).toMatchObject([{ id, name: "Dinner", created_via_solms: false }]);
+    expect((await t.post("/transaction-list", { id })).json.transactions).toMatchObject([{ id, name: "Dinner", created_via_solms: false, receipt_id: "-", vendor_name: "" }]);
+    await run("UPDATE app_transaction SET receipt_id = 'r1' WHERE id = ?", id);
+    expect((await t.post("/transaction-list", { receipt_id: "r1" })).json).toMatchObject({ total: 1, transactions: [{ id, receipt_id: "r1" }] });
+    expect((await t.post("/transaction-list", { receipt_id: "r2" })).json.total).toBe(0);
     expect((await rows("SELECT name, flagged FROM app_transaction WHERE id = ?", id))[0]).toEqual({ name: "Dinner", flagged: 1 });
     expect((await t.post("/transaction-update", { id, type: "income" })).json.error.message).toBe("Type cannot change");
     expect((await t.post("/transaction-update", { id, category_id: t.category("income") })).json.error.message).toBe("Category does not match the type");
     expect((await t.post("/transaction-update", { id, installment_term: 3 })).json.error.message).toBe("Installments need a credit card");
     expect((await t.post("/transaction-update", { id, amount: 0 })).status).toBe(422);
     expect((await (await setup()).post("/transaction-update", { id, amount: 1 })).status).toBe(404);
+  });
+
+  it("sets the vendor and the receipt id, and only where they belong", async () => {
+    const t = await setup();
+    const { id } = (await t.post("/transaction-create", { ...t.base, type: "expense", category_id: t.category("expense"), account_id: t.bank })).json;
+    const read = async () => (await rows("SELECT vendor_name, receipt_id FROM app_transaction WHERE id = ?", id))[0];
+    expect((await t.post("/transaction-update", { id, vendor_name: " Corner Shop ", receipt_id: " r1 " })).status).toBe(200);
+    expect(await read()).toEqual({ vendor_name: "Corner Shop", receipt_id: "r1" });
+    expect((await t.post("/transaction-update", { id, vendor_name: "", receipt_id: "" })).status).toBe(200);
+    expect(await read()).toEqual({ vendor_name: "", receipt_id: "-" });
+    expect((await t.post("/transaction-update", { id, vendor_name: "x".repeat(101) })).status).toBe(422);
+    const income = (await t.post("/transaction-create", { ...t.base, type: "income", category_id: t.category("income"), account_id: t.bank })).json.id;
+    expect((await t.post("/transaction-update", { id: income, receipt_id: "r1" })).status).toBe(422);
   });
 
   it("changes both legs of a transfer and refuses an opening balance", async () => {

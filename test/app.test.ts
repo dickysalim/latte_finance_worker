@@ -320,11 +320,24 @@ describe("app_transaction", () => {
       const exp = await seedCategory(c, "expense");
       const e = { account_id: acc, transaction_type: "expense", category_id: exp.id };
       await rejects(insertTransaction(c, { ...e, ref_type: "invoice", ref_id: "x" }), /CHECK/);
-      await rejects(insertTransaction(c, { ...e, ref_type: "receipt" }), /CHECK/);
+      await rejects(insertTransaction(c, { ...e, ref_type: "receipt", ref_id: "batch-1" }), /CHECK/);
       await rejects(insertTransaction(c, { ...e, ref_id: "r1" }), /CHECK/);
-      await insertTransaction(c, { ...e, ref_type: "receipt", ref_id: "batch-1" });
+      await insertTransaction(c, e);
     });
-    it("cc_bill only on transfers; loan and receipt only on expense; recurring only on expense or income", async () => {
+    it("receipt_id and vendor_name default to empty; a receipt only on expense", async () => {
+      const c = await seedHousehold();
+      const acc = await seedAccount(c);
+      const exp = await seedCategory(c, "expense");
+      const inc = await seedCategory(c, "income");
+      const e = { account_id: acc, transaction_type: "expense", category_id: exp.id };
+      const plain = await insertTransaction(c, e);
+      expect(await row("SELECT receipt_id, vendor_name FROM app_transaction WHERE id = ?", plain)).toEqual({ receipt_id: "-", vendor_name: "" });
+      await insertTransaction(c, { ...e, receipt_id: "batch-1", vendor_name: "Corner Shop" });
+      await rejects(insertTransaction(c, { ...e, receipt_id: "" }), /CHECK/);
+      await rejects(insertTransaction(c, { ...e, vendor_name: " Corner Shop " }), /CHECK/);
+      await rejects(insertTransaction(c, { account_id: acc, transaction_type: "income", category_id: inc.id, receipt_id: "batch-1" }), /CHECK/);
+    });
+    it("cc_bill only on transfers; loan only on expense; recurring only on expense or income", async () => {
       const c = await seedHousehold();
       const acc = await seedAccount(c);
       const exp = await seedCategory(c, "expense");
@@ -340,7 +353,6 @@ describe("app_transaction", () => {
       await rejects(insertTransaction(c, { account_id: acc, transaction_type: "expense", category_id: exp.id, ref_type: "cc_bill", ref_id: bill }), /CHECK/);
       await insertTransaction(c, { account_id: acc, transaction_type: "transfer_out", transfer_id: uid(), ref_type: "cc_bill", ref_id: bill });
       await rejects(insertTransaction(c, { account_id: acc, transaction_type: "income", category_id: inc.id, ref_type: "loan", ref_id: loan }), /CHECK/);
-      await rejects(insertTransaction(c, { account_id: acc, transaction_type: "income", category_id: inc.id, ref_type: "receipt", ref_id: "x" }), /CHECK/);
       await rejects(insertTransaction(c, { account_id: acc, transaction_type: "adjust_up", ref_type: "recurring", ref_id: rec }), /CHECK/);
       await insertTransaction(c, { account_id: acc, transaction_type: "income", category_id: inc.id, ref_type: "recurring", ref_id: rec });
     });

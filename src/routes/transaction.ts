@@ -112,6 +112,8 @@ type Row = {
   ref_id: string;
   flagged: number;
   exclude_from_pnl: number;
+  receipt_id: string;
+  vendor_name: string;
 };
 
 /** A transaction that may be changed or deleted, or a refusal. */
@@ -161,6 +163,9 @@ transaction.post("/transaction-update", requireAuth, async (c) => {
   const excluded = pick<unknown>(body.exclude_from_pnl, found.exclude_from_pnl === 1);
   const categoryId = pick(body.category_id, found.category_id);
   const accountId = pick(body.account_id, found.account_id);
+  const vendor = sent(body.vendor_name) ? trimmed(body.vendor_name) : found.vendor_name;
+  // An empty receipt id takes the row off its receipt.
+  const receipt = sent(body.receipt_id) ? (trimmed(body.receipt_id) === "" ? "-" : trimmed(body.receipt_id)) : found.receipt_id;
   failOnFields({
     ...entryChecks({ date, amount, description: body.description }, name, description),
     category_id: !sent(body.category_id) || plain ? null : "Only an expense or income has a category",
@@ -168,6 +173,8 @@ transaction.post("/transaction-update", requireAuth, async (c) => {
       Number.isInteger(term) && term >= 0 && (term === 0 || type === "expense") ? null : "Installments must be 0 or more, and only for an expense",
     flagged: typeof flagged === "boolean" ? null : "Must be true or false",
     exclude_from_pnl: typeof excluded === "boolean" ? null : "Must be true or false",
+    vendor_name: typeof vendor === "string" && vendor.length <= 100 && (plain || vendor === found.vendor_name) ? null : "At most 100 characters, and only for an expense or income",
+    receipt_id: typeof receipt === "string" && receipt.length <= 100 && (type === "expense" || receipt === found.receipt_id) ? null : "At most 100 characters, and only for an expense",
   });
 
   if (categoryId !== found.category_id) {
@@ -202,6 +209,8 @@ transaction.post("/transaction-update", requireAuth, async (c) => {
       installment_term: term,
       flagged: flagged ? 1 : 0,
       exclude_from_pnl: excluded ? 1 : 0,
+      vendor_name: vendor,
+      receipt_id: receipt,
     }),
   ];
   if (transfer) {
@@ -246,6 +255,7 @@ transaction.post("/transaction-list", requireAuth, async (c) => {
     id: optionalId(body.id),
     account_id: optionalId(body.account_id),
     category_id: optionalId(body.category_id),
+    receipt_id: optionalId(body.receipt_id),
     flagged: !sent(body.flagged) || typeof body.flagged === "boolean" ? null : "Must be true or false",
     limit: Number.isInteger(limit) && (limit as number) >= 1 && (limit as number) <= 100 ? null : "Limit must be 1 to 100",
     offset: Number.isInteger(offset) && (offset as number) >= 0 ? null : "Offset must be 0 or more",
@@ -263,6 +273,7 @@ transaction.post("/transaction-list", requireAuth, async (c) => {
   filter('t."date" <= ?', body.to);
   filter("t.account_id = ?", body.account_id);
   filter("t.category_id = ?", body.category_id);
+  filter("t.receipt_id = ?", body.receipt_id);
   filter("t.flagged = ?", sent(body.flagged) ? (body.flagged ? 1 : 0) : null);
   if (!sent(body.account_id)) where.push("NOT (t.transaction_type = 'transfer_in' AND t.transfer_id <> '-')");
   const matching = `FROM app_transaction t WHERE ${where.join(" AND ")}`;
@@ -270,7 +281,7 @@ transaction.post("/transaction-list", requireAuth, async (c) => {
   const [page, count] = await db.batch([
     db
       .prepare(
-        `SELECT t.id, t."date", t.name, t.description, t.amount, t.transaction_type AS type, t.installment_term, t.flagged, t.exclude_from_pnl, t.created_via_solms,
+        `SELECT t.id, t."date", t.name, t.description, t.amount, t.transaction_type AS type, t.installment_term, t.flagged, t.exclude_from_pnl, t.created_via_solms, t.receipt_id, t.vendor_name,
                 t.category_id, CASE WHEN k.is_active = 0 THEN '(Deleted)' ELSE k.name END AS category_name, k.icon AS category_icon, g.color AS group_color,
                 t.created_by, g.id AS group_id, g.name AS group_name, g.icon AS group_icon,
                 (SELECT o.account_id FROM app_transaction o
