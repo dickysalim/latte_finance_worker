@@ -316,6 +316,23 @@ describe("lend and borrow", () => {
     expect((await h.call("/lend-borrow-write-off", { id })).json.error.code).toBe("settled");
   });
 
+  it("leaves the money out of profit and loss unless told to count it", async () => {
+    const h = await household();
+    const base = { direction: "lend", name: "Car repair", person_name: "Bob", amount: 1000, account_id: h.bank };
+    const excluded = async (id: string) =>
+      (await env.DB.prepare("SELECT transaction_type t, exclude_from_pnl x FROM app_transaction WHERE ref_id = ? ORDER BY transaction_type").bind(id).all()).results;
+    expect((await h.call("/lend-borrow-create", { ...base, exclude_from_pnl: "no" })).json.error.fields.exclude_from_pnl).toBeTruthy();
+    const id = await h.make("/lend-borrow-create", { ...base, exclude_from_pnl: false });
+    expect((await list(h))[0]).toMatchObject({ exclude_from_pnl: false });
+    expect((await h.call("/lend-borrow-pay", { id, amount: 100, exclude_from_pnl: false })).status).toBe(201);
+    expect(await excluded(id)).toEqual([{ t: "debt_in", x: 0 }, { t: "debt_out", x: 0 }]);
+    // Left out of an update, the choice stays; sent, it changes the first transaction only.
+    expect((await h.call("/lend-borrow-update", { id, name: "Repair" })).status).toBe(200);
+    expect(await excluded(id)).toEqual([{ t: "debt_in", x: 0 }, { t: "debt_out", x: 0 }]);
+    expect((await h.call("/lend-borrow-update", { id, exclude_from_pnl: true })).status).toBe(200);
+    expect(await excluded(id)).toEqual([{ t: "debt_in", x: 0 }, { t: "debt_out", x: 1 }]);
+  });
+
   it("can leave the balance alone, be written off and reopened, and be deleted while nothing is paid back", async () => {
     const h = await household();
     const base = { name: "Loan", person_name: "Alice", amount: 500, account_id: h.bank };

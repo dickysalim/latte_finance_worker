@@ -42,6 +42,13 @@ const REPAID = `(SELECT COALESCE(SUM(t.amount), 0) FROM app_transaction t WHERE 
    AND t.is_active = 1 AND t.transaction_type = CASE l.direction WHEN 'lend' THEN 'debt_in' ELSE 'debt_out' END)`;
 export const LEND_BORROW_REMAINING = `ROUND(l.amount - l.paid_offset - ${REPAID}, 2)`;
 
+/** Whether a transaction is left out of profit and loss. Lend and borrow money is, unless it is said to count. */
+const excludedOr = (value: unknown, otherwise: boolean) => {
+  const excluded = value ?? otherwise;
+  failOnFields({ exclude_from_pnl: typeof excluded === "boolean" ? null : "Must be true or false" });
+  return excluded ? 1 : 0;
+};
+
 const money = (n: number) => Math.round(n * 100) / 100;
 
 const repaidOf = async ({ db, hid }: Scope, id: string) =>
@@ -94,6 +101,7 @@ lendBorrow.post("/lend-borrow-create", requireAuth, async (c) => {
   };
   check(values);
   if (record) noOffset(values.paid_offset);
+  const excluded = excludedOr(body.exclude_from_pnl, true);
   await requireAccount(s, body.account_id);
 
   const id = newId();
@@ -110,7 +118,7 @@ lendBorrow.post("/lend-borrow-create", requireAuth, async (c) => {
         transaction_type: FIRST[way],
         ref_type: "lend_borrow",
         ref_id: id,
-        exclude_from_pnl: 1,
+        exclude_from_pnl: excluded,
       }),
     );
   }
@@ -143,6 +151,8 @@ lendBorrow.post("/lend-borrow-update", requireAuth, async (c) => {
     .first();
   if (recorded) noOffset(values.paid_offset);
   const account_id = keep(body.account_id, found.account_id);
+  // null keeps the first transaction's own choice.
+  const excluded = sent(body.exclude_from_pnl) ? excludedOr(body.exclude_from_pnl, true) : null;
   if (account_id !== found.account_id) await requireAccount(s, account_id);
   const { repaid } = await repaidOf(s, found.id);
   if (money((values.amount as number) - (values.paid_offset as number) - repaid) < 0) {
@@ -155,8 +165,8 @@ lendBorrow.post("/lend-borrow-update", requireAuth, async (c) => {
     [
       updateStmt(s, TABLE, found.id, { ...values, account_id }),
       s.db
-        .prepare(`UPDATE app_transaction SET "date" = ?, name = ?, description = ?, amount = ?, account_id = ?, updated_at = ?, updated_by = ? WHERE ${mine}`)
-        .bind(values.date, values.name, `${TEXT[found.direction].first} ${values.person_name}`, values.amount, account_id, s.now, s.uid, s.hid, found.id, FIRST[found.direction]),
+        .prepare(`UPDATE app_transaction SET "date" = ?, name = ?, description = ?, amount = ?, account_id = ?, exclude_from_pnl = COALESCE(?, exclude_from_pnl), updated_at = ?, updated_by = ? WHERE ${mine}`)
+        .bind(values.date, values.name, `${TEXT[found.direction].first} ${values.person_name}`, values.amount, account_id, excluded, s.now, s.uid, s.hid, found.id, FIRST[found.direction]),
       s.db
         .prepare(`UPDATE app_transaction SET name = ?, description = ?, updated_at = ?, updated_by = ? WHERE ${mine}`)
         .bind(values.name, `${TEXT[found.direction].back} ${values.person_name}`, s.now, s.uid, s.hid, found.id, BACK[found.direction]),
@@ -200,6 +210,7 @@ lendBorrow.post("/lend-borrow-pay", requireAuth, async (c) => {
     date: isRealDate(date) ? null : "Date must be YYYY-MM-DD",
   });
   await requireAccount(s, accountId);
+  const excluded = excludedOr(body.exclude_from_pnl, true);
 
   const id = newId();
   const [saved] = await runBatch(
@@ -217,7 +228,7 @@ lendBorrow.post("/lend-borrow-pay", requireAuth, async (c) => {
           transaction_type: BACK[found.direction],
           ref_type: "lend_borrow",
           ref_id: found.id,
-          exclude_from_pnl: 1,
+          exclude_from_pnl: excluded,
         },
         `EXISTS (SELECT 1 FROM ${TABLE} l WHERE l.household_id = ? AND l.id = ? AND l.is_active = 1 AND l.closed_date IS NULL AND ${LEND_BORROW_REMAINING} >= ?)`,
         [s.hid, found.id, body.amount],
@@ -270,14 +281,14 @@ lendBorrow.post("/lend-borrow-list", requireAuth, async (c) => {
       .all<Row & { account_name: string; repaid_here: number }>(),
     s.db
       .prepare(
-        `SELECT t.id, t.ref_id, t.transaction_type, t."date", t.amount, a.name AS account_name
+        `SELECT t.id, t.ref_id, t.transaction_type, t."date", t.amount, t.exclude_from_pnl, a.name AS account_name
          FROM app_transaction t
          JOIN app_financial_account a ON a.household_id = t.household_id AND a.id = t.account_id
          WHERE t.household_id = ? AND t.ref_type = 'lend_borrow' AND t.is_active = 1
          ORDER BY t."date" DESC, t.created_at DESC, t.id`,
       )
       .bind(s.hid)
-      .all<{ id: string; ref_id: string; transaction_type: string; date: string; amount: number; account_name: string }>(),
+      .all<{ id: string; ref_id: string; transaction_type: string; date: string; amount: number; exclude_from_pnl: number; account_name: string }>(),
   ]);
 
   const rows = records.results.map(({ repaid_here, ...r }) => {
@@ -285,13 +296,16 @@ lendBorrow.post("/lend-borrow-list", requireAuth, async (c) => {
     const remaining = money(r.amount - paid);
     const state = r.closed_date ? "written_off" : remaining <= 0 ? "settled" : "open";
     const mine = moves.results.filter((m) => m.ref_id === r.id);
+    const first = mine.find((m) => m.transaction_type === FIRST[r.direction]);
     return {
       ...r,
       paid,
       remaining,
       state,
       overdue: state === "open" && r.due_date !== null && r.due_date < today,
-      recorded: mine.some((m) => m.transaction_type === FIRST[r.direction]),
+      recorded: !!first,
+      // The first transaction's choice; repayments each have their own.
+      exclude_from_pnl: first?.exclude_from_pnl !== 0,
       payments: mine
         .filter((m) => m.transaction_type === BACK[r.direction])
         .map((m) => ({ id: m.id, date: m.date, amount: m.amount, account_name: m.account_name })),
