@@ -283,3 +283,60 @@ describe("budget cycles", () => {
     expect((await h.call("/budget-adjust", { id: later, amount: 1 })).json.error.message).toBe("This budget does not cover the current cycle");
   });
 });
+
+describe("lend and borrow", () => {
+  const list = async (h: Awaited<ReturnType<typeof household>>) => (await h.call("/lend-borrow-list")).json.records as any[];
+
+  it("moves money out and back, in parts, never past the amount", async () => {
+    const h = await household();
+    const base = { direction: "lend", name: "Car repair", person_name: "Bob", amount: 1000, account_id: h.bank };
+    expect((await h.call("/lend-borrow-create", { ...base, person_name: " " })).json.error.fields.person_name).toBeTruthy();
+    expect((await h.call("/lend-borrow-create", { ...base, date: "2026-05-02", due_date: "2026-05-01" })).json.error.fields.due_date).toBeTruthy();
+    expect((await h.call("/lend-borrow-create", { ...base, paid_offset: 100 })).json.error.fields.paid_offset).toBeTruthy();
+    const id = await h.make("/lend-borrow-create", base);
+    expect((await h.call("/lend-borrow-update", { id, paid_offset: 100 })).json.error.fields.paid_offset).toBeTruthy();
+    expect(await h.balance(h.bank)).toBe(9_999_000);
+    expect((await h.call("/lend-borrow-pay", { id, amount: 400 })).status).toBe(201);
+    expect((await h.call("/lend-borrow-pay", { id, amount: 700 })).json.error.code).toBe("over_remaining");
+    expect(await h.balance(h.bank)).toBe(9_999_400);
+    expect((await h.call("/account-delete", { id: h.bank })).status).toBe(409);
+    expect((await h.call("/lend-borrow-delete", { id })).json.error.code).toBe("has_repayments");
+    expect((await h.call("/lend-borrow-update", { id, amount: 300 })).json.error.code).toBe("below_repaid");
+    expect((await h.call("/lend-borrow-update", { id, amount: 2000, name: "Repair", account_id: h.card })).status).toBe(200);
+    expect(await h.balance(h.bank)).toBe(10_000_400);
+    expect(await h.balance(h.card)).toBe(-2000);
+    expect((await list(h))[0]).toMatchObject({ name: "Repair", amount: 2000, paid: 400, remaining: 1600, state: "open", recorded: true });
+    const names = await env.DB.prepare("SELECT name, description, exclude_from_pnl, category_id FROM app_transaction WHERE ref_id = ? ORDER BY transaction_type").bind(id).all();
+    expect(names.results).toEqual([
+      { name: "Repair", description: "Repayment from Bob", exclude_from_pnl: 1, category_id: null },
+      { name: "Repair", description: "Lent to Bob", exclude_from_pnl: 1, category_id: null },
+    ]);
+    expect((await h.call("/lend-borrow-pay", { id, amount: 1600 })).status).toBe(201);
+    expect((await list(h))[0]).toMatchObject({ remaining: 0, state: "settled" });
+    expect((await h.call("/lend-borrow-write-off", { id })).json.error.code).toBe("settled");
+  });
+
+  it("can leave the balance alone, be written off and reopened, and be deleted while nothing is paid back", async () => {
+    const h = await household();
+    const base = { name: "Loan", person_name: "Alice", amount: 500, account_id: h.bank };
+    const old = await h.make("/lend-borrow-create", { ...base, direction: "borrow", record_transaction: false, paid_offset: 100 });
+    expect(await h.balance(h.bank)).toBe(10_000_000);
+    expect((await list(h))[0]).toMatchObject({ remaining: 400, recorded: false });
+    expect((await h.call("/lend-borrow-write-off", { id: old })).status).toBe(200);
+    expect((await list(h))[0]).toMatchObject({ state: "written_off", remaining: 400 });
+    for (const path of ["/lend-borrow-pay", "/lend-borrow-update", "/lend-borrow-delete"]) {
+      expect((await h.call(path, { id: old, amount: 1 })).json.error.code).toBe("written_off");
+    }
+    expect((await h.call("/lend-borrow-reopen", { id: old })).status).toBe(200);
+    expect((await h.call("/lend-borrow-pay", { id: old, amount: 400 })).status).toBe(201);
+    expect(await h.balance(h.bank)).toBe(9_999_600);
+
+    const typo = await h.make("/lend-borrow-create", { ...base, direction: "borrow" });
+    expect(await h.balance(h.bank)).toBe(10_000_100);
+    expect((await h.call("/lend-borrow-delete", { id: typo })).status).toBe(200);
+    expect(await h.balance(h.bank)).toBe(9_999_600);
+    expect(await list(h)).toHaveLength(1);
+    // Nothing open uses the account any more.
+    expect((await h.call("/account-delete", { id: h.bank })).status).toBe(200);
+  });
+});

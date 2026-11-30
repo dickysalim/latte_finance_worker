@@ -14,6 +14,7 @@ import { recurring } from "./routes/recurring";
 import { loan } from "./routes/loan";
 import { ccBill } from "./routes/cc-bill";
 import { budget } from "./routes/budget";
+import { lendBorrow } from "./routes/lend-borrow";
 import { ApiError, notFound } from "./lib/errors";
 
 export const ALLOWED_ORIGINS = [
@@ -62,6 +63,7 @@ export function createApp(deps?: Deps) {
   app.route("/", loan);
   app.route("/", ccBill);
   app.route("/", budget);
+  app.route("/", lendBorrow);
 
   app.notFound((c) => c.json(notFound().toBody(), 404));
 

@@ -152,7 +152,7 @@ describe("/account-delete", () => {
       category,
       id,
     );
-    expect((await remove(u.access, id)).json.error.message).toBe("This account is used by a loan or a recurring bill, change them first");
+    expect((await remove(u.access, id)).json.error.message).toBe("This account is used by a loan, a recurring bill or an open lend or borrow, change them first");
     expect(await listed(u.access, id)).toBeDefined();
   });
 });

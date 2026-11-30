@@ -8,6 +8,7 @@ import { runBatch } from "../lib/accounts";
 import { failOnFields, requiredString, isMoney } from "../lib/validate";
 import { todayIn } from "../lib/dates";
 import { ACCOUNT_ICON_SQL, isAccountIcon } from "../lib/icons";
+import { LEND_BORROW_REMAINING } from "./lend-borrow";
 
 export const account = new Hono<AppEnv>();
 
@@ -24,7 +25,7 @@ type AccountRow = {
 };
 
 // ------------------------------------------------------------------ /account-list
-// balance = active transactions: initial, income, adjust_up, transfer_in add; expense, adjust_down, transfer_out subtract.
+// balance = active transactions: initial, income, adjust_up, transfer_in, debt_in add; expense, adjust_down, transfer_out, debt_out subtract.
 // On a credit card the initial row is what was already spent, so it subtracts too.
 account.post("/account-list", requireAuth, async (c) => {
   const body = await readBody(c, true);
@@ -33,7 +34,7 @@ account.post("/account-list", requireAuth, async (c) => {
   const includeDeleted = body.include_deleted === true;
   const result = await c.env.DB.prepare(
     `SELECT a.id, a.name, a.type, a.target_saving, a.credit_limit, a.bill_day, a.is_active, ${ACCOUNT_ICON_SQL} AS icon,
-            ROUND(COALESCE((SELECT SUM(CASE WHEN t.transaction_type IN ('income', 'adjust_up', 'transfer_in') OR (t.transaction_type = 'initial' AND a.type <> 'credit_card') THEN t.amount ELSE -t.amount END)
+            ROUND(COALESCE((SELECT SUM(CASE WHEN t.transaction_type IN ('income', 'adjust_up', 'transfer_in', 'debt_in') OR (t.transaction_type = 'initial' AND a.type <> 'credit_card') THEN t.amount ELSE -t.amount END)
                       FROM app_transaction t
                       WHERE t.household_id = a.household_id AND t.account_id = a.id AND t.is_active = 1), 0), 2) AS balance
      FROM app_financial_account a
@@ -173,11 +174,13 @@ account.post("/account-delete", requireAuth, async (c) => {
   const used = await db
     .prepare(
       `SELECT 1 FROM app_loan WHERE household_id = ?1 AND account_id = ?2 AND is_active = 1
-       UNION ALL SELECT 1 FROM app_recurring_transaction WHERE household_id = ?1 AND account_id = ?2 AND is_active = 1`,
+       UNION ALL SELECT 1 FROM app_recurring_transaction WHERE household_id = ?1 AND account_id = ?2 AND is_active = 1
+       UNION ALL SELECT 1 FROM app_lend_borrow l WHERE l.household_id = ?1 AND l.account_id = ?2 AND l.is_active = 1 AND l.closed_date IS NULL
+         AND ${LEND_BORROW_REMAINING} > 0`,
     )
     .bind(hid, body.id)
     .first();
-  if (used) throw conflict("account_in_use", "This account is used by a loan or a recurring bill, change them first");
+  if (used) throw conflict("account_in_use", "This account is used by a loan, a recurring bill or an open lend or borrow, change them first");
   await runBatch(
     db,
     [db.prepare("UPDATE app_financial_account SET is_active = 0, updated_at = ?, updated_by = ? WHERE household_id = ? AND id = ?").bind(c.get("deps").now(), uid, hid, body.id)],
