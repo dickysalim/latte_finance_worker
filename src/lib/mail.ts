@@ -24,3 +24,17 @@ export const sendAlreadyRegisteredEmail = (deps: Deps, to: string) =>
     "Someone tried to sign up with your email",
     "Someone tried to sign up with your email. If it was you, log in or reset your password.",
   );
+
+export async function sendInviteEmail(deps: Deps, appUrl: string, to: string, token: string): Promise<boolean> {
+  try {
+    await deps.sendEmail({
+      to,
+      subject: "You are invited to a Latte Finance household",
+      text: `Open this link to join. It works for 24 hours.\n\n${appUrl}/invite?token=${token}\n\nAlready have an account? Log in and open the bell on the home screen.\n\nIf you did not expect this, ignore this email.`,
+    });
+    return true;
+  } catch (err) {
+    console.error("[mail] send failed for an invite:", err instanceof Error ? err.message : "unknown error");
+    return false;
+  }
+}

@@ -181,3 +181,82 @@ describe("/me", () => {
     expect((await api("/me")).json.error.code).toBe("token_invalid");
   });
 });
+
+describe("household members", () => {
+  const owner = () => newHouseholdUser(email("own"), uname("own"));
+  const call = (u: { access: string }, path: string, body: object = {}) => api(path, body, { token: u.access });
+  const message = async (r: Promise<{ json: any }>) => (await r).json.error.message;
+
+  it("owner invites, member accepts, ownership moves, removing and leaving go home", async () => {
+    const a = await owner();
+    const b = await owner();
+    const made = await call(a, "/invite-create", { email: ` ${b.email.toUpperCase()} ` });
+    expect([made.status, made.json.email_sent]).toEqual([201, true]);
+    expect(h.sent.at(-1)).toMatchObject({ to: b.email });
+    expect(h.sent.at(-1)!.text).toContain("/invite?token=");
+    expect(await message(call(a, "/invite-create", { email: b.email }))).toBe("This email is already invited");
+    expect((await call(a, "/invites-sent")).json.invites[0]).toMatchObject({ email: b.email, status: "open", expired: false });
+
+    const joined = await call(b, "/accept-invite", { invite_id: made.json.id });
+    const bob = { ...b, access: joined.json.access_token as string };
+    expect(await message(call(a, "/invite-create", { email: b.email }))).toBe("This person is already in your household");
+    expect(await message(call(bob, "/invite-create", { email: email("x") }))).toBe("Only the owner can invite people");
+    expect(await message(call(bob, "/invite-cancel", { invite_id: made.json.id }))).toBe("Only the owner can cancel invites");
+    expect(await message(call(bob, "/make-owner", { user_id: a.id }))).toBe("Only the owner can do this");
+    const members = (await call(bob, "/household-members")).json.members;
+    expect(members.map((m: any) => [m.user_id, m.is_owner, m.is_home]).sort()).toEqual([[a.id, true, true], [b.id, false, false]].sort());
+
+    expect(await message(call(a, "/make-owner", { user_id: a.id }))).toBe("You are already the owner");
+    expect(await message(call(a, "/remove-member", { user_id: a.id }))).toBe("You cannot remove yourself");
+    expect((await call(a, "/make-owner", { user_id: b.id })).status).toBe(200);
+    expect(await message(call(bob, "/leave-household"))).toBe("The owner cannot leave, hand over ownership first");
+    expect(await message(call(bob, "/remove-member", { user_id: a.id }))).toBe("You cannot remove someone from their own household");
+
+    expect((await call(bob, "/make-owner", { user_id: a.id })).status).toBe(200);
+    expect((await call(a, "/remove-member", { user_id: b.id })).status).toBe(200);
+    expect(await row("SELECT household_id FROM tenant_user WHERE id = ?", b.id)).toEqual({ household_id: b.household });
+    expect(await message(call(bob, "/household-members"))).toBe("You are not in this household");
+    expect(await message(call(a, "/remove-member", { user_id: b.id }))).toBe("That person is not in your household");
+
+    expect(await message(call(b, "/leave-household"))).toBe("You cannot leave your own household");
+    const again = await call(a, "/invite-create", { email: b.email });
+    const back = await call(b, "/accept-invite", { invite_id: again.json.id });
+    const left = await call({ access: back.json.access_token }, "/leave-household");
+    expect([left.status, left.json.household_id]).toEqual([200, b.household]);
+    expect(decode(left.json.access_token).hid).toBe(b.household);
+  });
+
+  it("cancel, reject, expiry, the daily limit and a failed email", async () => {
+    const a = await owner();
+    const b = await owner();
+    const first = (await call(a, "/invite-create", { email: b.email })).json.id;
+    expect((await call(a, "/invite-cancel", { invite_id: first })).status).toBe(200);
+    expect((await call(a, "/invite-cancel", { invite_id: first })).status).toBe(404);
+    const second = (await call(a, "/invite-create", { email: b.email })).json.id;
+    expect((await call(a, "/reject-invite", { invite_id: second })).json.error.code).toBe("invite_invalid");
+    expect((await call(b, "/reject-invite", { invite_id: second })).status).toBe(200);
+    expect((await call(b, "/invites")).json.invites).toEqual([]);
+
+    const sent = (await call(a, "/invite-create", { email: "again@example.com" })).json.id;
+    const link = h.sent.at(-1)!.text;
+    const resent = await call(a, "/invite-resend", { invite_id: sent });
+    expect([resent.status, resent.json.email_sent]).toEqual([201, true]);
+    expect(h.sent.at(-1)!.text).not.toBe(link);
+    expect((await call(a, "/invite-resend", { invite_id: sent })).status).toBe(404);
+    expect((await call(b, "/invite-resend", { invite_id: resent.json.id })).status).toBe(404);
+    const mine = (await call(a, "/invites-sent")).json.invites.filter((i: any) => i.email === "again@example.com");
+    expect(mine.map((i: any) => i.status)).toEqual(["open", "cancelled"]);
+
+    const old = await seedInvite(a.household, a.id, "late@example.com", deps.now() - 90000);
+    h.failEmail = true;
+    const failed = await call(a, "/invite-create", { email: "late@example.com" });
+    h.failEmail = false;
+    expect([failed.status, failed.json.email_sent]).toEqual([201, false]);
+    expect((await row("SELECT status FROM tenant_user_invite WHERE id = ?", old.id))!.status).toBe("cancelled");
+
+    for (let i = 0; i < 15; i++) expect((await call(a, "/invite-create", { email: `p${i}@example.com` })).status).toBe(201);
+    const over = await call(a, "/invite-create", { email: "toomany@example.com" });
+    expect([over.status, over.json.error.message]).toEqual([429, "Too many invites today, try again tomorrow"]);
+    expect((await call(a, "/invite-create", { email: "nope" })).status).toBe(422);
+  });
+});
