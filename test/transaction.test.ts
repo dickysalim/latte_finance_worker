@@ -75,3 +75,46 @@ describe("/transaction-list", () => {
     expect((await other.post("/transaction-list", {})).json.total).toBe(0);
   });
 });
+
+describe("/transaction-update", () => {
+  it("changes only what is sent and moves the balance with it", async () => {
+    const t = await setup();
+    const { id } = (await t.post("/transaction-create", { ...t.base, type: "expense", category_id: t.category("expense"), account_id: t.bank, flagged: true })).json;
+    expect((await t.post("/transaction-update", { id, amount: 40, name: "Dinner" })).status).toBe(200);
+    expect(await t.balance(t.bank)).toBe(960);
+    expect((await t.post("/transaction-list", { id })).json.transactions).toMatchObject([{ id, name: "Dinner", created_via_solms: false }]);
+    expect((await rows("SELECT name, flagged FROM app_transaction WHERE id = ?", id))[0]).toEqual({ name: "Dinner", flagged: 1 });
+    expect((await t.post("/transaction-update", { id, type: "income" })).json.error.message).toBe("Type cannot change");
+    expect((await t.post("/transaction-update", { id, category_id: t.category("income") })).json.error.message).toBe("Category does not match the type");
+    expect((await t.post("/transaction-update", { id, installment_term: 3 })).json.error.message).toBe("Installments need a credit card");
+    expect((await t.post("/transaction-update", { id, amount: 0 })).status).toBe(422);
+    expect((await (await setup()).post("/transaction-update", { id, amount: 1 })).status).toBe(404);
+  });
+
+  it("changes both legs of a transfer and refuses an opening balance", async () => {
+    const t = await setup();
+    const { id: transferId } = (await t.post("/transfer-create", { ...t.base, from_account_id: t.bank, to_account_id: t.card })).json;
+    const [leg] = await rows("SELECT id FROM app_transaction WHERE transfer_id = ? AND transaction_type = 'transfer_out'", transferId);
+    expect((await t.post("/transaction-update", { id: leg!.id, amount: 250 })).status).toBe(200);
+    expect(await t.balance(t.bank)).toBe(750);
+    expect(await t.balance(t.card)).toBe(250);
+    expect((await t.post("/transaction-update", { id: leg!.id, account_id: t.card })).json.error.message).toBe("Choose two different accounts");
+    const [opening] = await rows("SELECT id FROM app_transaction WHERE account_id = ? AND transaction_type = 'initial'", t.bank);
+    expect((await t.post("/transaction-update", { id: opening!.id, amount: 5 })).json.error.message).toContain("opening balance");
+  });
+});
+
+describe("/transaction-delete", () => {
+  it("takes both legs of a transfer, keeps an opening balance and other households' rows", async () => {
+    const t = await setup();
+    const { id: transferId } = (await t.post("/transfer-create", { ...t.base, from_account_id: t.bank, to_account_id: t.card })).json;
+    const [leg] = await rows("SELECT id FROM app_transaction WHERE transfer_id = ? AND transaction_type = 'transfer_out'", transferId);
+    expect((await (await setup()).post("/transaction-delete", { id: leg!.id })).status).toBe(404);
+    expect((await t.post("/transaction-delete", { id: leg!.id })).status).toBe(200);
+    expect(await t.balance(t.bank)).toBe(1000);
+    expect(await t.balance(t.card)).toBe(0);
+    expect((await t.post("/transaction-delete", { id: leg!.id })).status).toBe(404);
+    const [opening] = await rows("SELECT id FROM app_transaction WHERE account_id = ? AND transaction_type = 'initial'", t.bank);
+    expect((await t.post("/transaction-delete", { id: opening!.id })).json.error.message).toContain("opening balance");
+  });
+});

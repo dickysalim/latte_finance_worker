@@ -207,6 +207,10 @@ describe("credit card bills", () => {
     const pay = (amount: number, from = h.bank) => h.call("/cc-bill-pay", { bill_id: id, from_account_id: from, amount });
     expect((await pay(400)).status).toBe(201);
     expect((await pay(700)).json.error.message).toBe("More than the remaining amount");
+    // Changing a payment keeps to the same limit.
+    const part = (await env.DB.prepare("SELECT id FROM app_transaction WHERE ref_id = ? AND transaction_type = 'transfer_out'").bind(id).first<{ id: string }>())!.id;
+    expect((await h.call("/transaction-update", { id: part, amount: 1001 })).json.error.message).toBe("More than the remaining amount");
+    expect((await h.call("/transaction-update", { id: part, amount: 400 })).status).toBe(200);
     expect((await pay(1, h.card)).json.error.message).toBe("Choose two different accounts");
     expect((await pay(600)).status).toBe(201);
     expect((await h.call("/cc-bill-list")).json.bills[0]).toMatchObject({ paid: 1000, remaining: 0, settled: true });
@@ -299,6 +303,10 @@ describe("lend and borrow", () => {
     expect((await h.call("/lend-borrow-pay", { id, amount: 400 })).status).toBe(201);
     expect((await h.call("/lend-borrow-pay", { id, amount: 700 })).json.error.code).toBe("over_remaining");
     expect(await h.balance(h.bank)).toBe(9_999_400);
+    const row = async (type: string) => (await env.DB.prepare("SELECT id FROM app_transaction WHERE ref_id = ? AND transaction_type = ?").bind(id, type).first<{ id: string }>())!.id;
+    expect((await h.call("/transaction-update", { id: await row("debt_out"), amount: 900 })).json.error.code).toBe("lend_borrow_first");
+    expect((await h.call("/transaction-update", { id: await row("debt_in"), amount: 1001 })).json.error.code).toBe("over_remaining");
+    expect((await h.call("/transaction-delete", { id: await row("debt_out") })).json.error.code).toBe("lend_borrow_first");
     expect((await h.call("/account-delete", { id: h.bank })).status).toBe(409);
     expect((await h.call("/lend-borrow-delete", { id })).json.error.code).toBe("has_repayments");
     expect((await h.call("/lend-borrow-update", { id, amount: 300 })).json.error.code).toBe("below_repaid");

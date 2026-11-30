@@ -30,7 +30,7 @@ type Row = {
 };
 
 // The first transaction moves the money one way, every repayment moves it back.
-const FIRST = { lend: "debt_out", borrow: "debt_in" } as const;
+export const FIRST = { lend: "debt_out", borrow: "debt_in" } as const;
 const BACK = { lend: "debt_in", borrow: "debt_out" } as const;
 const TEXT = {
   lend: { first: "Lent to", back: "Repayment from" },
