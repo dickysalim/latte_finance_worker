@@ -316,7 +316,8 @@ transaction.post("/adjust-create", requireAuth, async (c) => {
   const text = (v: unknown) => (v === undefined || v === null ? "" : typeof v === "string" ? v.trim() : null);
   const name = text(body.name);
   const description = text(body.description);
-  const excluded = body.exclude_from_pnl ?? false;
+  // A correction of the balance is not spending or income: hidden unless the member says otherwise.
+  const excluded = body.exclude_from_pnl ?? true;
   const category = body.category_id ?? null;
   failOnFields({
     date: isRealDate(body.date) ? null : "Date must be YYYY-MM-DD",

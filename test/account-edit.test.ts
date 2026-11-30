@@ -88,6 +88,12 @@ describe("adjustment category", () => {
     expect(ok.status).toBe(201);
     expect(await row("SELECT category_id c, exclude_from_pnl x FROM app_transaction WHERE id = ?", ok.json.id)).toEqual({ c: first("income"), x: 1 });
     expect((await adjust("down", first("expense"))).status).toBe(201);
+    // Left out of the totals unless the member says otherwise.
+    const plain = (exclude_from_pnl?: boolean) => api("/adjust-create", { date: "2026-01-15", account_id: id, amount: 10, direction: "up", exclude_from_pnl }, { token: u.access });
+    for (const [sent, stored] of [[undefined, 1], [false, 0]] as const) {
+      const made = await plain(sent);
+      expect(await row("SELECT exclude_from_pnl x FROM app_transaction WHERE id = ?", made.json.id)).toEqual({ x: stored });
+    }
     expect((await adjust("up", first("expense"))).json.error.message).toBe("Category does not match the type");
     expect((await adjust("down", crypto.randomUUID())).status).toBe(404);
     await expect(run("UPDATE app_transaction SET category_id = ? WHERE id = ?", first("expense"), ok.json.id)).rejects.toThrow(/group type/);
