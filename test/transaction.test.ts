@@ -67,6 +67,8 @@ describe("/transaction-list", () => {
     expect(json.transactions[0]).toMatchObject({ name: "Move", type: "transfer_out", account_name: "Bank", other_account_name: "Card", category_name: null, flagged: false });
     expect(json.transactions[1]).toMatchObject({ name: "Lunch", type: "expense", other_account_name: null });
     expect(json.transactions[1].category_name).toBeTruthy();
+    expect(json.transactions[0]).toMatchObject({ other_account_id: t.card, group_id: null });
+    expect(json.transactions[1]).toMatchObject({ created_by: expect.any(String), group_id: expect.any(String), group_name: expect.any(String), group_icon: expect.any(String) });
     expect((await t.post("/transaction-list", { account_id: t.card })).json.transactions).toMatchObject([{ type: "transfer_in", other_account_name: "Bank" }]);
     expect((await t.post("/transaction-list", { limit: 1, offset: 1 })).json.transactions).toMatchObject([{ name: "Lunch" }]);
     expect((await t.post("/transaction-list", { limit: 0 })).status).toBe(422);

@@ -138,6 +138,9 @@ transaction.post("/transaction-list", requireAuth, async (c) => {
       .prepare(
         `SELECT t.id, t."date", t.name, t.description, t.amount, t.transaction_type AS type, t.installment_term, t.flagged, t.exclude_from_pnl,
                 t.category_id, CASE WHEN k.is_active = 0 THEN '(Deleted)' ELSE k.name END AS category_name, k.icon AS category_icon, g.color AS group_color,
+                t.created_by, g.id AS group_id, g.name AS group_name, g.icon AS group_icon,
+                (SELECT o.account_id FROM app_transaction o
+                  WHERE o.household_id = t.household_id AND o.transfer_id = t.transfer_id AND t.transfer_id <> '-' AND o.id <> t.id) AS other_account_id,
                 t.account_id, CASE WHEN a.is_active = 0 THEN '(Deleted)' ELSE a.name END AS account_name,
                 (SELECT CASE WHEN oa.is_active = 0 THEN '(Deleted)' ELSE oa.name END
                    FROM app_transaction o JOIN app_financial_account oa ON oa.household_id = o.household_id AND oa.id = o.account_id
