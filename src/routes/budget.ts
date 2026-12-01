@@ -5,7 +5,7 @@ import { conflict, mapDbError, notFound } from "../lib/errors";
 import { requireAuth } from "../lib/auth";
 import { newId } from "../lib/crypto";
 import { runBatch } from "../lib/accounts";
-import { failOnFields, isMoney } from "../lib/validate";
+import { amountError, failOnFields, isMoney, roundMoney } from "../lib/validate";
 import { addMonths, cycleOf, isRealDate, type Cycle } from "../lib/dates";
 import { calendarOf, categoryType, insertStmt, requireRow, scope, sent, updateStmt, type Scope } from "../lib/ledger";
 
@@ -33,7 +33,7 @@ function check(period: unknown, v: { start_date: unknown; end_date: unknown; amo
   failOnFields({
     ...extra,
     period_type: range || period === "monthly_cycle" ? null : "Choose monthly_cycle or date_range",
-    amount: isMoney(v.amount, 0.01) ? null : "Amount must be more than 0, with at most 2 decimals",
+    amount: amountError(v.amount),
     start_date: isRealDate(v.start_date) ? null : "Date must be YYYY-MM-DD",
     // A monthly budget may leave it out: it then repeats until it is given one.
     end_date:
@@ -108,8 +108,6 @@ function amountIn(b: Row, own: Map<string, Own>, cycle: Cycle, current: Cycle) {
   const counts = o && (o.adjusted || monthOf(cycle) < monthOf(current));
   return { amount: counts ? o.amount : b.amount, adjusted: !!(counts && o.adjusted) };
 }
-
-const money = (n: number) => Math.round(n * 100) / 100;
 
 /** What was spent on a budget's target in each of the date windows. */
 async function spentIn({ db, hid }: Scope, wanted: { b: Row; window: Cycle }[]) {
@@ -190,7 +188,7 @@ budget.post("/budget-adjust", requireAuth, async (c) => {
   const s = scope(c);
   const found = await requireRow<Row>(s, TABLE, body.id, GONE);
   const amount = body.amount;
-  failOnFields({ amount: amount === null || isMoney(amount, 0.01) ? null : "Amount must be more than 0, with at most 2 decimals" });
+  failOnFields({ amount: amount === null ? null : amountError(amount) });
   if (found.period_type !== "monthly_cycle") throw conflict("budget_range", "Only a monthly budget can be adjusted");
   const { today, startDay } = await calendarOf(s);
   const current = cycleOf(today, startDay);
@@ -230,7 +228,7 @@ budget.post("/budget-history", requireAuth, async (c) => {
     end: window.end,
     current: cycle.start === current.start,
     ...amountIn(found, own, cycle, current),
-    spent: money(spent[i]!),
+    spent: roundMoney(spent[i]!),
   }));
   return c.json({ months });
 });
@@ -281,9 +279,9 @@ budget.post("/budget-list", requireAuth, async (c) => {
   const own = await ownAmounts(s);
   const totals = await spentIn(s, rows);
   const budgets = rows.map(({ b, state, window }, i) => {
-    const spent = money(b.paid_offset + totals[i]!);
+    const spent = roundMoney(b.paid_offset + totals[i]!);
     const { amount: cycle_amount, adjusted } = amountIn(b, own, window, cycle);
-    return { ...b, state, cycle_amount, adjusted, spent, remaining: money(cycle_amount - spent) };
+    return { ...b, state, cycle_amount, adjusted, spent, remaining: roundMoney(cycle_amount - spent) };
   });
   return c.json({ budgets, cycle });
 });

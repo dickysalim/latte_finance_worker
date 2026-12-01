@@ -1,5 +1,5 @@
 /** Statuses the contracts allow (see "convention: errors" in design/api_contracts.md). */
-export type ErrorStatus = 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429;
+type ErrorStatus = 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429;
 
 /** Error reply body: {"error": {"code", "message", "fields"?, "details"?}}. `fields` only on 422; `details` only where a route says so. */
 export class ApiError extends Error {

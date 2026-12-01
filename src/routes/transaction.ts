@@ -5,7 +5,7 @@ import { conflict, forbidden, mapDbError, notFound } from "../lib/errors";
 import { requireAuth } from "../lib/auth";
 import { newId } from "../lib/crypto";
 import { runBatch } from "../lib/accounts";
-import { failOnFields, isMoney } from "../lib/validate";
+import { amountError, entryNameError, failOnFields, flagError, roundMoney } from "../lib/validate";
 import { isRealDate } from "../lib/dates";
 import { categoryType, insertStmt, requireAccount, requireRow, scope, sent, trimmed, updateStmt } from "../lib/ledger";
 import { FIRST, LEND_BORROW_REMAINING } from "./lend-borrow";
@@ -16,9 +16,9 @@ export const transaction = new Hono<AppEnv>();
 function entryChecks(body: Record<string, unknown>, name: string, description: string) {
   return {
     date: isRealDate(body.date) ? null : "Date must be YYYY-MM-DD",
-    name: name.length >= 1 && name.length <= 100 ? null : "Name must be 1 to 100 characters",
+    name: entryNameError(name),
     description: description.length <= 500 && (!sent(body.description) || typeof body.description === "string") ? null : "Description is at most 500 characters",
-    amount: isMoney(body.amount, 0.01) ? null : "Amount must be more than 0, with at most 2 decimals",
+    amount: amountError(body.amount),
   };
 }
 
@@ -40,8 +40,8 @@ transaction.post("/transaction-create", requireAuth, async (c) => {
     ...entryChecks(body, name, description),
     installment_term:
       Number.isInteger(term) && (term as number) >= 0 && (term === 0 || type === "expense") ? null : "Installments must be 0 or more, and only for an expense",
-    flagged: typeof flagged === "boolean" ? null : "Must be true or false",
-    exclude_from_pnl: typeof excluded === "boolean" ? null : "Must be true or false",
+    flagged: flagError(flagged),
+    exclude_from_pnl: flagError(excluded),
   });
 
   const group = await categoryType(s, body.category_id);
@@ -127,8 +127,6 @@ async function requireOwn(s: ReturnType<typeof scope>, id: unknown) {
   return found;
 }
 
-const money = (n: number) => Math.round(n * 100) / 100;
-
 /** The most a payment on a bill or a lend and borrow record may become, or null when nothing limits it. */
 async function mostFor({ db, hid }: ReturnType<typeof scope>, row: Row) {
   const sql =
@@ -140,7 +138,7 @@ async function mostFor({ db, hid }: ReturnType<typeof scope>, row: Row) {
         : null;
   if (!sql) return null;
   const found = await db.prepare(sql).bind(hid, row.ref_id).first<{ remaining: number }>();
-  return money((found?.remaining ?? 0) + row.amount);
+  return roundMoney((found?.remaining ?? 0) + row.amount);
 }
 
 // ------------------------------------------------------------------ /transaction-update
@@ -171,8 +169,8 @@ transaction.post("/transaction-update", requireAuth, async (c) => {
     category_id: !sent(body.category_id) || plain ? null : "Only an expense or income has a category",
     installment_term:
       Number.isInteger(term) && term >= 0 && (term === 0 || type === "expense") ? null : "Installments must be 0 or more, and only for an expense",
-    flagged: typeof flagged === "boolean" ? null : "Must be true or false",
-    exclude_from_pnl: typeof excluded === "boolean" ? null : "Must be true or false",
+    flagged: flagError(flagged),
+    exclude_from_pnl: flagError(excluded),
     vendor_name: typeof vendor === "string" && vendor.length <= 100 && (plain || vendor === found.vendor_name) ? null : "At most 100 characters, and only for an expense or income",
     receipt_id: typeof receipt === "string" && receipt.length <= 100 && (type === "expense" || receipt === found.receipt_id) ? null : "At most 100 characters, and only for an expense",
   });
@@ -256,7 +254,7 @@ transaction.post("/transaction-list", requireAuth, async (c) => {
     account_id: optionalId(body.account_id),
     category_id: optionalId(body.category_id),
     receipt_id: optionalId(body.receipt_id),
-    flagged: !sent(body.flagged) || typeof body.flagged === "boolean" ? null : "Must be true or false",
+    flagged: !sent(body.flagged) ? null : flagError(body.flagged),
     limit: Number.isInteger(limit) && (limit as number) >= 1 && (limit as number) <= 100 ? null : "Limit must be 1 to 100",
     offset: Number.isInteger(offset) && (offset as number) >= 0 ? null : "Offset must be 0 or more",
   });
@@ -323,10 +321,10 @@ transaction.post("/adjust-create", requireAuth, async (c) => {
     date: isRealDate(body.date) ? null : "Date must be YYYY-MM-DD",
     name: name !== null && name.length <= 100 ? null : "Name is at most 100 characters",
     description: description !== null && description.length <= 500 ? null : "Description is at most 500 characters",
-    amount: isMoney(body.amount, 0.01) ? null : "Amount must be more than 0, with at most 2 decimals",
+    amount: amountError(body.amount),
     direction: body.direction === "up" || body.direction === "down" ? null : "Direction must be up or down",
     account_id: typeof body.account_id === "string" && body.account_id !== "" ? null : "Account is required",
-    exclude_from_pnl: typeof excluded === "boolean" ? null : "Must be true or false",
+    exclude_from_pnl: flagError(excluded),
     category_id: category === null || typeof category === "string" ? null : "Category is not valid",
   });
 

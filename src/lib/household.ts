@@ -1,7 +1,7 @@
 import { newId } from "./crypto";
 import { STARTER_GROUPS } from "./starter";
 
-export const DEFAULT_TIMEZONE = "Asia/Jakarta";
+const DEFAULT_TIMEZONE = "Asia/Jakarta";
 
 /**
  * Every account owns a household from the moment it is real (api_contracts, convention "new household").

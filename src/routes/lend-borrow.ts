@@ -5,7 +5,7 @@ import { conflict, mapDbError } from "../lib/errors";
 import { requireAuth } from "../lib/auth";
 import { newId } from "../lib/crypto";
 import { runBatch } from "../lib/accounts";
-import { failOnFields, isMoney } from "../lib/validate";
+import { amountError, failOnFields, flagError, isMoney, roundMoney } from "../lib/validate";
 import { isRealDate } from "../lib/dates";
 import { calendarOf, guardedTransactionStmt, insertStmt, requireAccount, requireRow, scope, sent, trimmed, updateStmt, type Scope } from "../lib/ledger";
 
@@ -45,11 +45,9 @@ export const LEND_BORROW_REMAINING = `ROUND(l.amount - l.paid_offset - ${REPAID}
 /** Whether a transaction is left out of profit and loss. Lend and borrow money is, unless it is said to count. */
 const excludedOr = (value: unknown, otherwise: boolean) => {
   const excluded = value ?? otherwise;
-  failOnFields({ exclude_from_pnl: typeof excluded === "boolean" ? null : "Must be true or false" });
+  failOnFields({ exclude_from_pnl: flagError(excluded) });
   return excluded ? 1 : 0;
 };
-
-const money = (n: number) => Math.round(n * 100) / 100;
 
 const repaidOf = async ({ db, hid }: Scope, id: string) =>
   (await db
@@ -65,7 +63,7 @@ function check(v: Record<keyof Values, unknown>) {
     name: within(v.name, 100) ? null : "Name must be 1 to 100 characters",
     person_name: within(v.person_name, 100) ? null : "Person must be 1 to 100 characters",
     description: typeof v.description === "string" && v.description.length <= 500 ? null : "Description is at most 500 characters",
-    amount: isMoney(v.amount, 0.01) ? null : "Amount must be more than 0, with at most 2 decimals",
+    amount: amountError(v.amount),
     date: isRealDate(v.date) ? null : "Date must be YYYY-MM-DD",
     due_date: v.due_date === null ? null : !isRealDate(v.due_date) ? "Date must be YYYY-MM-DD" : (v.due_date as string) >= (v.date as string) ? null : "Due date cannot be before the date",
     paid_offset: !isMoney(v.paid_offset, 0) ? "Must be 0 or more, with at most 2 decimals" : (v.paid_offset as number) <= (v.amount as number) ? null : "Cannot be more than the amount",
@@ -88,7 +86,7 @@ lendBorrow.post("/lend-borrow-create", requireAuth, async (c) => {
   const record = body.record_transaction ?? true;
   failOnFields({
     direction: direction === "lend" || direction === "borrow" ? null : "Direction must be lend or borrow",
-    record_transaction: typeof record === "boolean" ? null : "Must be true or false",
+    record_transaction: flagError(record),
   });
   const values = {
     name: trimmed(body.name),
@@ -155,7 +153,7 @@ lendBorrow.post("/lend-borrow-update", requireAuth, async (c) => {
   const excluded = sent(body.exclude_from_pnl) ? excludedOr(body.exclude_from_pnl, true) : null;
   if (account_id !== found.account_id) await requireAccount(s, account_id);
   const { repaid } = await repaidOf(s, found.id);
-  if (money((values.amount as number) - (values.paid_offset as number) - repaid) < 0) {
+  if (roundMoney((values.amount as number) - (values.paid_offset as number) - repaid) < 0) {
     throw conflict("below_repaid", "The amount cannot be less than what is already paid back");
   }
 
@@ -206,7 +204,7 @@ lendBorrow.post("/lend-borrow-pay", requireAuth, async (c) => {
   const date = body.date ?? (await calendarOf(s)).today;
   const accountId = body.account_id ?? found.account_id;
   failOnFields({
-    amount: isMoney(body.amount, 0.01) ? null : "Amount must be more than 0, with at most 2 decimals",
+    amount: amountError(body.amount),
     date: isRealDate(date) ? null : "Date must be YYYY-MM-DD",
   });
   await requireAccount(s, accountId);
@@ -292,8 +290,8 @@ lendBorrow.post("/lend-borrow-list", requireAuth, async (c) => {
   ]);
 
   const rows = records.results.map(({ repaid_here, ...r }) => {
-    const paid = money(r.paid_offset + repaid_here);
-    const remaining = money(r.amount - paid);
+    const paid = roundMoney(r.paid_offset + repaid_here);
+    const remaining = roundMoney(r.amount - paid);
     const state = r.closed_date ? "written_off" : remaining <= 0 ? "settled" : "open";
     const mine = moves.results.filter((m) => m.ref_id === r.id);
     const first = mine.find((m) => m.transaction_type === FIRST[r.direction]);

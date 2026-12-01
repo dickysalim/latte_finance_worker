@@ -5,7 +5,7 @@ import { conflict, mapDbError } from "../lib/errors";
 import { requireAuth } from "../lib/auth";
 import { newId } from "../lib/crypto";
 import { runBatch } from "../lib/accounts";
-import { failOnFields, isMoney } from "../lib/validate";
+import { amountError, entryNameError, failOnFields, isMoney } from "../lib/validate";
 import { addMonths, cycleOf, isRealDate, loanSchedule } from "../lib/dates";
 import { calendarOf, categoryType, guardedTransactionStmt, insertStmt, nameUsed, requireAccount, requireRow, scope, sent, trimmed, updateStmt, type Scope } from "../lib/ledger";
 
@@ -34,7 +34,7 @@ function check(v: Values) {
   const total = v.total_terms as number;
   const offset = v.terms_paid_offset as number;
   failOnFields({
-    name: name.length >= 1 && name.length <= 100 ? null : "Name must be 1 to 100 characters",
+    name: entryNameError(name),
     interest_rate: typeof v.interest_rate === "number" && v.interest_rate >= 0 ? null : "Interest must be 0 or more",
     monthly_payment_amount: isMoney(v.monthly_payment_amount, 0.01) ? null : "Payment must be more than 0, with at most 2 decimals",
     total_terms: Number.isInteger(total) && total > 0 && total <= 1200 ? null : "Terms must be 1 to 1200",
@@ -182,7 +182,7 @@ loan.post("/loan-pay", requireAuth, async (c) => {
   // This payment only: the loan keeps its own account.
   const accountId = body.account_id ?? found.account_id;
   failOnFields({
-    amount: isMoney(amount, 0.01) ? null : "Amount must be more than 0, with at most 2 decimals",
+    amount: amountError(amount),
     date: isRealDate(date) ? null : "Date must be YYYY-MM-DD",
   });
   await requireAccount(s, accountId);

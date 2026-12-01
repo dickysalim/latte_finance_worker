@@ -6,7 +6,7 @@ import { requireAuth } from "../lib/auth";
 import { hashPassword, verifyPassword } from "../lib/crypto";
 import { assertUsernameFree, getPasswordHash, getUserById, releaseUsernameStmt, runBatch } from "../lib/accounts";
 import { todayIn } from "../lib/dates";
-import { clean, cleanName, failOnFields, nameError, passwordError, usernameError } from "../lib/validate";
+import { clean, cleanName, failOnFields, flagError, nameError, passwordError, usernameError } from "../lib/validate";
 
 export const profile = new Hono<AppEnv>();
 
@@ -45,7 +45,7 @@ profile.post("/profile-update", requireAuth, async (c) => {
     username: sent("username") ? usernameError(username) : null,
     gender: !sent("gender") || GENDERS.includes(body.gender as string) ? null : "Choose male, female or prefer not to say",
     date_of_birth: dobError,
-    date_of_birth_declined: !sent("date_of_birth_declined") || typeof declined === "boolean" ? null : "Must be true or false",
+    date_of_birth_declined: !sent("date_of_birth_declined") ? null : flagError(declined),
   });
 
   const stmts: D1PreparedStatement[] = [];

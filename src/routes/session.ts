@@ -21,7 +21,6 @@ const getDummyHash = () => (dummyHash ??= hashPassword("not-a-real-password"));
 // ------------------------------------------------------------------ /login
 session.post("/login", async (c) => {
   const body = await readBody(c);
-  const deps = c.get("deps");
   const db = c.env.DB;
   failOnFields({
     identifier: requiredString(body.identifier, "Enter your email or username"),

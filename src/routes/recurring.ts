@@ -5,7 +5,7 @@ import { conflict, mapDbError, notFound } from "../lib/errors";
 import { requireAuth } from "../lib/auth";
 import { newId } from "../lib/crypto";
 import { runBatch } from "../lib/accounts";
-import { failOnFields, isMoney } from "../lib/validate";
+import { amountError, entryNameError, failOnFields, flagError, isMoney } from "../lib/validate";
 import { cycleOf, dueIn, isRealDate } from "../lib/dates";
 import { calendarOf, categoryType, guardedTransactionStmt, insertStmt, nameUsed, requireAccount, requireRow, scope, sent, trimmed, updateStmt } from "../lib/ledger";
 
@@ -33,11 +33,11 @@ function check(v: Values) {
   const name = v.name as string;
   const day = v.recurring_day as number;
   failOnFields({
-    name: name.length >= 1 && name.length <= 100 ? null : "Name must be 1 to 100 characters",
+    name: entryNameError(name),
     description: (v.description as string).length <= 500 ? null : "Description is at most 500 characters",
     recurring_day: Number.isInteger(day) && day >= 1 && day <= 31 ? null : "Day must be 1 to 31",
     amount: isMoney(v.amount, 0) ? null : "Amount must be 0 or more, with at most 2 decimals",
-    auto_settle: typeof v.auto_settle === "boolean" ? null : "Must be true or false",
+    auto_settle: flagError(v.auto_settle),
     start_date: isRealDate(v.start_date) ? null : "Date must be YYYY-MM-DD",
     end_date:
       v.end_date === null ? null : !isRealDate(v.end_date) ? "Date must be YYYY-MM-DD" : (v.end_date as string) < (v.start_date as string) ? "End date cannot be before the start date" : null,
@@ -159,7 +159,7 @@ recurring.post("/recurring-pay", requireAuth, async (c) => {
   const accountId = body.account_id ?? found.account_id;
   if (amount === 0) failOnFields({ amount: "Enter the amount" });
   failOnFields({
-    amount: isMoney(amount, 0.01) ? null : "Amount must be more than 0, with at most 2 decimals",
+    amount: amountError(amount),
     date: isRealDate(date) ? null : "Date must be YYYY-MM-DD",
   });
   if ((date as string) < found.start_date) throw conflict("recurring_not_started", "This bill starts later");

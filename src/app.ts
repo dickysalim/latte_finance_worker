@@ -17,7 +17,7 @@ import { budget } from "./routes/budget";
 import { lendBorrow } from "./routes/lend-borrow";
 import { ApiError, notFound } from "./lib/errors";
 
-export const ALLOWED_ORIGINS = [
+const ALLOWED_ORIGINS = [
   "https://mobile.lattefinance.app",
   "https://latte-finance-mobile.latte-factor.workers.dev",
   "http://localhost:8081", // Expo web, default port

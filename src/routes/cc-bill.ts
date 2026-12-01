@@ -5,7 +5,7 @@ import { conflict, mapDbError } from "../lib/errors";
 import { requireAuth } from "../lib/auth";
 import { newId } from "../lib/crypto";
 import { runBatch } from "../lib/accounts";
-import { failOnFields, isMoney } from "../lib/validate";
+import { amountError, failOnFields, isMoney } from "../lib/validate";
 import { isRealDate } from "../lib/dates";
 import { calendarOf, guardedTransactionStmt, insertStmt, requireAccount, requireRow, scope, sent, updateStmt, type Scope } from "../lib/ledger";
 
@@ -23,7 +23,7 @@ const PAID_SQL =
 function check(date: unknown, amount: unknown, minimum: unknown) {
   failOnFields({
     date: isRealDate(date) ? null : "Date must be YYYY-MM-DD",
-    amount: isMoney(amount, 0.01) ? null : "Amount must be more than 0, with at most 2 decimals",
+    amount: amountError(amount),
     minimum_payment: isMoney(minimum, 0) && minimum <= (amount as number) ? null : "Minimum must be 0 up to the amount",
   });
 }
@@ -88,7 +88,7 @@ ccBill.post("/cc-bill-pay", requireAuth, async (c) => {
   await requireAccount(s, found.account_id);
   const date = body.date ?? (await calendarOf(s)).today;
   failOnFields({
-    amount: isMoney(body.amount, 0.01) ? null : "Amount must be more than 0, with at most 2 decimals",
+    amount: amountError(body.amount),
     date: isRealDate(date) ? null : "Date must be YYYY-MM-DD",
   });
 

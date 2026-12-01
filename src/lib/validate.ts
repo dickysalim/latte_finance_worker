@@ -75,8 +75,19 @@ export function failOnFields(checks: Record<string, string | null>): void {
 }
 
 /** The largest amount accepted: above this a REAL stops being exact to the cent. */
-export const MAX_MONEY = 999_999_999_999.99;
+const MAX_MONEY = 999_999_999_999.99;
 
 /** A money value: a number from `min` up, with at most 2 decimals. */
 export const isMoney = (v: unknown, min: number): v is number =>
   typeof v === "number" && v >= min && v <= MAX_MONEY && Math.round(v * 100) / 100 === v;
+
+/** Money rounded back to whole cents after arithmetic. */
+export const roundMoney = (n: number) => Math.round(n * 100) / 100;
+
+/** An amount that must be above zero. */
+export const amountError = (v: unknown): string | null => (isMoney(v, 0.01) ? null : "Amount must be more than 0, with at most 2 decimals");
+
+/** The name of something recorded or planned; the caller trims it. */
+export const entryNameError = (name: string): string | null => (name.length >= 1 && name.length <= 100 ? null : "Name must be 1 to 100 characters");
+
+export const flagError = (v: unknown): string | null => (typeof v === "boolean" ? null : "Must be true or false");
