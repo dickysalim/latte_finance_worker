@@ -1,11 +1,12 @@
 import { Hono } from "hono";
 import { limit, type AppEnv } from "../lib/http";
 import { readBody } from "../lib/body";
-import { forbidden, invalid, notFound, tooLarge } from "../lib/errors";
+import { conflict, forbidden, invalid, notFound, tooLarge } from "../lib/errors";
 import { scope } from "../lib/ledger";
 import { failOnFields } from "../lib/validate";
 import { newId } from "../lib/crypto";
 import { requireAuth } from "../lib/auth";
+import { addReceipt, addTransaction, addTransfer } from "./transaction";
 
 export const solms = new Hono<AppEnv>();
 
@@ -37,8 +38,26 @@ solms.post("/solms-chat", requireAuth, async (c) => {
     .first<{ name: string; timezone: string }>();
   if (!who) throw forbidden();
 
-  const reply = await c.get("deps").askSolms({ householdId: hid, userId: uid, userName: who.name, timezone: who.timezone, message, imageId });
-  return c.json({ reply });
+  return c.json(await c.get("deps").askSolms({ householdId: hid, userId: uid, userName: who.name, timezone: who.timezone, message, imageId }));
+});
+
+// ------------------------------------------------------------------ /solms-confirm
+// The Confirm button on a proposal card. Only the person Solms proposed it to can press it.
+const ADD = { transaction: addTransaction, transfer: addTransfer, receipt: addReceipt };
+
+solms.post("/solms-confirm", requireAuth, async (c) => {
+  const body = await readBody(c);
+  const { db, hid, uid } = scope(c);
+  const found = await db
+    .prepare("SELECT id, kind, payload, status FROM agent_proposal WHERE id = ? AND household_id = ? AND user_id = ?")
+    .bind(typeof body.id === "string" ? body.id : "", hid, uid)
+    .first<{ id: string; kind: keyof typeof ADD; payload: string; status: string }>();
+  if (!found) throw notFound("Proposal not found");
+  if (found.status !== "pending") throw conflict("proposal_closed", "This proposal can no longer be confirmed");
+  c.set("viaSolms", true);
+  // Decided in the same batch as the money: a second press is refused by the database and saves nothing.
+  const decide = db.prepare("UPDATE agent_proposal SET status = 'confirmed', decided_at = unixepoch() WHERE id = ?").bind(found.id);
+  return await ADD[found.kind](c, JSON.parse(found.payload), [decide]);
 });
 
 // ------------------------------------------------------------------ /solms-image
@@ -76,9 +95,15 @@ solms.post("/solms-history", requireAuth, async (c) => {
     )
     .bind(hid, uid, HISTORY_MAX, before, HISTORY_PAGE + 1)
     .all<{ id: number; role: "user" | "assistant"; content: string }>();
-  const messages = results
-    .slice(0, HISTORY_PAGE)
-    .reverse()
-    .map((m) => ({ id: m.id, from: m.role === "user" ? "me" : "solms", text: m.content }));
+  const page = results.slice(0, HISTORY_PAGE).reverse();
+  // The cards under those replies, with what became of them.
+  const cards = await db
+    .prepare("SELECT id, message_id, status, card FROM agent_proposal WHERE household_id = ? AND user_id = ? AND message_id BETWEEN ? AND ? ORDER BY rowid")
+    .bind(hid, uid, page[0]?.id ?? 0, page.at(-1)?.id ?? 0)
+    .all<{ id: string; message_id: number; status: string; card: string }>();
+  const messages = page.map((m) => {
+    const proposals = cards.results.filter((p) => p.message_id === m.id).map((p) => ({ ...JSON.parse(p.card), id: p.id, status: p.status }));
+    return { id: m.id, from: m.role === "user" ? "me" : "solms", text: m.content, ...(proposals.length > 0 ? { proposals } : {}) };
+  });
   return c.json({ messages, more: results.length > HISTORY_PAGE });
 });

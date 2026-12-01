@@ -3,6 +3,9 @@ import { ApiError, solmsUnavailable } from "./errors";
 
 export type GoogleProfile = { sub: string; email: string; emailVerified: boolean; name: string };
 export type EmailMessage = { to: string; subject: string; text: string };
+/** `proposals` are the cards the reply shows, as the agent made them. */
+export type SolmsReply = { reply: string; proposals: object[] };
+
 export type SolmsTurn = { householdId: string; userId: string; userName: string; timezone: string; message: string; imageId?: string };
 
 /**
@@ -21,7 +24,7 @@ export type Deps = {
   /** True when the call is allowed, false when over `limit` calls per `windowSeconds`. */
   rateLimit: (key: string, limit: number, windowSeconds: number) => Promise<boolean>;
   /** The agent's reply, through the AGENT service binding. No reply: 502 solms_unavailable. */
-  askSolms: (turn: SolmsTurn) => Promise<string>;
+  askSolms: (turn: SolmsTurn) => Promise<SolmsReply>;
 };
 
 const googleInvalid = () => new ApiError(401, "google_token_invalid", "Google token is not valid");
@@ -69,11 +72,11 @@ async function rateLimit(key: string, max: number, _windowSeconds: number, env?:
 }
 
 /** The host name is only a label: a service binding goes straight to the agent worker. */
-async function askSolms(turn: SolmsTurn, env?: Cloudflare.Env): Promise<string> {
+async function askSolms(turn: SolmsTurn, env?: Cloudflare.Env): Promise<SolmsReply> {
   try {
     const res = await env!.AGENT!.fetch("https://agent/chat", { method: "POST", body: JSON.stringify(turn) });
-    const { reply } = (await res.json()) as { reply?: unknown };
-    if (res.ok && typeof reply === "string") return reply;
+    const { reply, proposals } = (await res.json()) as { reply?: unknown; proposals?: object[] };
+    if (res.ok && typeof reply === "string") return { reply, proposals: proposals ?? [] };
     console.error(`agent answered ${res.status}`);
   } catch (err) {
     console.error("agent unreachable:", err instanceof Error ? err.message : err);

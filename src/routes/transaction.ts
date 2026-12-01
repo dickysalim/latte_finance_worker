@@ -26,8 +26,9 @@ const PLAIN = { created_via_solms: 0, installment_term: 0, transfer_id: "-", ref
 
 // ------------------------------------------------------------------ /transaction-create
 // An expense or an income. Transfers, adjustments and opening balances have their own routes.
-export async function createTransaction(c: Ctx) {
-  const body = await readBody(c);
+export const createTransaction = async (c: Ctx) => await addTransaction(c, await readBody(c));
+/** `also` is saved in the same batch: all or nothing. */
+export async function addTransaction(c: Ctx, body: Record<string, unknown>, also: D1PreparedStatement[] = []) {
   const s = scope(c);
   const name = trimmed(body.name);
   const description = trimmed(body.description);
@@ -65,15 +66,16 @@ export async function createTransaction(c: Ctx) {
     exclude_from_pnl: excluded ? 1 : 0,
     created_via_solms: c.get("viaSolms") ? 1 : 0,
   };
-  await runBatch(s.db, [insertStmt(s, "app_transaction", row, id)], mapDbError);
+  await runBatch(s.db, [insertStmt(s, "app_transaction", row, id), ...also], mapDbError);
   return c.json({ id }, 201);
 }
 transaction.post("/transaction-create", requireAuth, createTransaction);
 
 // ------------------------------------------------------------------ /transfer-create
 // Exactly two rows with one transfer id, saved together.
-export async function createTransfer(c: Ctx) {
-  const body = await readBody(c);
+export const createTransfer = async (c: Ctx) => await addTransfer(c, await readBody(c));
+/** `also` is saved in the same batch: all or nothing. */
+export async function addTransfer(c: Ctx, body: Record<string, unknown>, also: D1PreparedStatement[] = []) {
   const s = scope(c);
   const name = trimmed(body.name);
   const description = trimmed(body.description);
@@ -96,15 +98,16 @@ export async function createTransfer(c: Ctx) {
       transfer_id: transferId,
       created_via_solms: c.get("viaSolms") ? 1 : 0,
     });
-  await runBatch(s.db, [leg("transfer_out", body.from_account_id), leg("transfer_in", body.to_account_id)], mapDbError);
+  await runBatch(s.db, [leg("transfer_out", body.from_account_id), leg("transfer_in", body.to_account_id), ...also], mapDbError);
   return c.json({ id: transferId }, 201);
 }
 transaction.post("/transfer-create", requireAuth, createTransfer);
 
 // ------------------------------------------------------------------ receipt
 // Several expenses of one receipt, saved together under one receipt id (see /solms-receipt in the design).
-export async function createReceipt(c: Ctx) {
-  const body = await readBody(c);
+export const createReceipt = async (c: Ctx) => await addReceipt(c, await readBody(c));
+/** `also` is saved in the same batch: all or nothing. */
+export async function addReceipt(c: Ctx, body: Record<string, unknown>, also: D1PreparedStatement[] = []) {
   const s = scope(c);
   const items = Array.isArray(body.items) ? (body.items as Record<string, unknown>[]) : [];
   const vendor = trimmed(body.vendor_name);
@@ -126,18 +129,15 @@ export async function createReceipt(c: Ctx) {
 
   const receiptId = newId();
   const ids = rows.map(() => newId());
-  await runBatch(
-    s.db,
-    rows.map((r, n) =>
-      insertStmt(
-        s,
-        "app_transaction",
-        { ...PLAIN, ...r, date: body.date, account_id: body.account_id, transaction_type: "expense", receipt_id: receiptId, vendor_name: vendor, created_via_solms: c.get("viaSolms") ? 1 : 0 },
-        ids[n],
-      ),
+  const inserts = rows.map((r, n) =>
+    insertStmt(
+      s,
+      "app_transaction",
+      { ...PLAIN, ...r, date: body.date, account_id: body.account_id, transaction_type: "expense", receipt_id: receiptId, vendor_name: vendor, created_via_solms: c.get("viaSolms") ? 1 : 0 },
+      ids[n],
     ),
-    mapDbError,
   );
+  await runBatch(s.db, [...inserts, ...also], mapDbError);
   return c.json({ receipt_id: receiptId, ids }, 201);
 }
 
