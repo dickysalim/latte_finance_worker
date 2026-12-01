@@ -25,6 +25,11 @@ database_name = "latte-finance-db"
 database_id = "ef71aaf7-4237-40ad-9158-7189639d38e0"
 migrations_dir = "migrations"
 
+# The Solms agent (repo latte_finance_agent). Deploy it before this worker.
+[[services]]
+binding = "AGENT"
+service = "latte-finance-agent"
+
 # Rate limits (Cloudflare rate limiting). Keys are built in the routes.
 [[ratelimits]]
 name = "RL_1"

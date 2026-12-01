@@ -1,6 +1,8 @@
 declare namespace Cloudflare {
   interface Env {
     DB: D1Database;
+    /** The Solms agent worker (latte_finance_agent). */
+    AGENT?: Fetcher;
     APP_URL: string;
     /** Comma separated Google OAuth client ids (public). Empty until the Google client exists. */
     GOOGLE_CLIENT_IDS: string;

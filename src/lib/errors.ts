@@ -1,5 +1,5 @@
 /** Statuses the contracts allow (see "convention: errors" in design/api_contracts.md). */
-type ErrorStatus = 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429;
+type ErrorStatus = 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429 | 502;
 
 /** Error reply body: {"error": {"code", "message", "fields"?, "details"?}}. `fields` only on 422; `details` only where a route says so. */
 export class ApiError extends Error {
@@ -25,6 +25,7 @@ export const conflict = (code: string, message: string, details?: Record<string,
   new ApiError(409, code, message, undefined, details);
 export const tooLarge = () => new ApiError(413, "payload_too_large", "Request body is too large");
 export const invalid = (fields: Record<string, string>) => new ApiError(422, "validation_failed", "Some fields are invalid", fields);
+export const solmsUnavailable = () => new ApiError(502, "solms_unavailable", "Solms could not answer, please try again");
 export const rateLimited = () => new ApiError(429, "rate_limited", "Too many attempts, please wait a minute");
 
 /**

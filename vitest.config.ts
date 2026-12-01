@@ -8,7 +8,11 @@ export default defineConfig(async () => {
     plugins: [
       cloudflareTest({
         wrangler: { configPath: "./wrangler.toml" },
-        miniflare: { bindings: { TEST_MIGRATIONS: migrations, JWT_SECRET: "test-secret-not-real" } },
+        miniflare: {
+          bindings: { TEST_MIGRATIONS: migrations, JWT_SECRET: "test-secret-not-real" },
+          // The agent is another repository: stand in for it.
+          serviceBindings: { AGENT: () => Response.json({ reply: "stand-in" }) as any },
+        },
       }),
     ],
     test: { setupFiles: ["./test/apply-migrations.ts"], testTimeout: 20000 },

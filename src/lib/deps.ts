@@ -1,8 +1,9 @@
 import { newToken } from "./crypto";
-import { ApiError } from "./errors";
+import { ApiError, solmsUnavailable } from "./errors";
 
 export type GoogleProfile = { sub: string; email: string; emailVerified: boolean; name: string };
 export type EmailMessage = { to: string; subject: string; text: string };
+export type SolmsTurn = { householdId: string; userId: string; userName: string; timezone: string; message: string };
 
 /**
  * Everything a route needs from the outside world. Routes read these through
@@ -19,6 +20,8 @@ export type Deps = {
   sendEmail: (msg: EmailMessage) => Promise<void>;
   /** True when the call is allowed, false when over `limit` calls per `windowSeconds`. */
   rateLimit: (key: string, limit: number, windowSeconds: number) => Promise<boolean>;
+  /** The agent's reply, through the AGENT service binding. No reply: 502 solms_unavailable. */
+  askSolms: (turn: SolmsTurn) => Promise<string>;
 };
 
 const googleInvalid = () => new ApiError(401, "google_token_invalid", "Google token is not valid");
@@ -65,12 +68,26 @@ async function rateLimit(key: string, max: number, _windowSeconds: number, env?:
   return (await binding.limit({ key })).success;
 }
 
+/** The host name is only a label: a service binding goes straight to the agent worker. */
+async function askSolms(turn: SolmsTurn, env?: Cloudflare.Env): Promise<string> {
+  try {
+    const res = await env!.AGENT!.fetch("https://agent/chat", { method: "POST", body: JSON.stringify(turn) });
+    const { reply } = (await res.json()) as { reply?: unknown };
+    if (res.ok && typeof reply === "string") return reply;
+    console.error(`agent answered ${res.status}`);
+  } catch (err) {
+    console.error("agent unreachable:", err instanceof Error ? err.message : err);
+  }
+  throw solmsUnavailable();
+}
+
 const base: Deps = {
   now: () => Math.floor(Date.now() / 1000),
   randomToken: newToken,
   verifyGoogleToken,
   sendEmail: (msg) => sendEmail(msg),
   rateLimit: (key, max, windowSeconds) => rateLimit(key, max, windowSeconds),
+  askSolms: (turn) => askSolms(turn),
 };
 
 /** Deps for tests and local code without bindings. */
@@ -81,4 +98,5 @@ export const depsFor = (env: Cloudflare.Env): Deps => ({
   ...base,
   sendEmail: (msg) => sendEmail(msg, env),
   rateLimit: (key, max, windowSeconds) => rateLimit(key, max, windowSeconds, env),
+  askSolms: (turn) => askSolms(turn, env),
 });
