@@ -3,7 +3,7 @@ import type { Deps } from "./deps";
 import { rateLimited } from "./errors";
 
 export type Auth = { uid: string; hid: string | null; sid: string };
-export type AppEnv = { Bindings: Cloudflare.Env; Variables: { deps: Deps; auth: Auth } };
+export type AppEnv = { Bindings: Cloudflare.Env; Variables: { deps: Deps; auth: Auth; /** Set on the agent/ routes: what is saved there was made by Solms. */ viaSolms?: boolean } };
 export type Ctx = Context<AppEnv>;
 
 /** CF-Connecting-IP; without it (local dev, tests) every caller shares the key "unknown". */

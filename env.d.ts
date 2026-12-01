@@ -1,6 +1,8 @@
 declare namespace Cloudflare {
   interface Env {
     DB: D1Database;
+    /** Photos sent to Solms. */
+    PHOTOS: R2Bucket;
     /** The Solms agent worker (latte_finance_agent). */
     AGENT?: Fetcher;
     APP_URL: string;

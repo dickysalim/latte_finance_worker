@@ -16,7 +16,7 @@ import { ccBill } from "./routes/cc-bill";
 import { budget } from "./routes/budget";
 import { lendBorrow } from "./routes/lend-borrow";
 import { solms } from "./routes/solms";
-import { ApiError, notFound } from "./lib/errors";
+import { handleErrors } from "./lib/handle-errors";
 
 const ALLOWED_ORIGINS = [
   "https://mobile.lattefinance.app",
@@ -67,16 +67,7 @@ export function createApp(deps?: Deps) {
   app.route("/", lendBorrow);
   app.route("/", solms);
 
-  app.notFound((c) => c.json(notFound().toBody(), 404));
-
-  app.onError((err, c) => {
-    if (err instanceof ApiError) {
-      if (err.status === 429) c.header("Retry-After", "60");
-      return c.json(err.toBody(), err.status);
-    }
-    console.error(err);
-    return c.json({ error: { code: "internal", message: "Something went wrong" } }, 500);
-  });
+  handleErrors(app);
 
   return app;
 }

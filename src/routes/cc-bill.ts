@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import type { AppEnv } from "../lib/http";
 import { readBody } from "../lib/body";
 import { conflict, mapDbError } from "../lib/errors";
@@ -119,7 +119,7 @@ ccBill.post("/cc-bill-pay", requireAuth, async (c) => {
 });
 
 // ------------------------------------------------------------------ /cc-bill-list
-ccBill.post("/cc-bill-list", requireAuth, async (c) => {
+export async function listCcBills(c: Context<AppEnv>) {
   const body = await readBody(c, true);
   const s = scope(c);
   const result = await s.db
@@ -139,4 +139,5 @@ ccBill.post("/cc-bill-list", requireAuth, async (c) => {
     return { ...b, remaining, settled: remaining === 0 };
   });
   return c.json({ bills });
-});
+}
+ccBill.post("/cc-bill-list", requireAuth, listCcBills);

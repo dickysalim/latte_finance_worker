@@ -30,6 +30,11 @@ migrations_dir = "migrations"
 binding = "AGENT"
 service = "latte-finance-agent"
 
+# Photos sent to Solms. Keys are <household id>/<user id>/<image id>. Shared with latte-finance-agent.
+[[r2_buckets]]
+binding = "PHOTOS"
+bucket_name = "latte-finance-receipts"
+
 # Rate limits (Cloudflare rate limiting). Keys are built in the routes.
 [[ratelimits]]
 name = "RL_1"

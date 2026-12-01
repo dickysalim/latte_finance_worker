@@ -3,7 +3,7 @@ import { ApiError, solmsUnavailable } from "./errors";
 
 export type GoogleProfile = { sub: string; email: string; emailVerified: boolean; name: string };
 export type EmailMessage = { to: string; subject: string; text: string };
-export type SolmsTurn = { householdId: string; userId: string; userName: string; timezone: string; message: string };
+export type SolmsTurn = { householdId: string; userId: string; userName: string; timezone: string; message: string; imageId?: string };
 
 /**
  * Everything a route needs from the outside world. Routes read these through

@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import type { AppEnv } from "../lib/http";
 import { readBody } from "../lib/body";
 import { conflict, mapDbError, notFound } from "../lib/errors";
@@ -113,7 +113,7 @@ recurring.post("/recurring-delete", requireAuth, async (c) => {
 });
 
 // ------------------------------------------------------------------ /recurring-list
-recurring.post("/recurring-list", requireAuth, async (c) => {
+export async function listRecurring(c: Context<AppEnv>) {
   await readBody(c, true);
   const s = scope(c);
   const { today, startDay } = await calendarOf(s);
@@ -145,7 +145,8 @@ recurring.post("/recurring-list", requireAuth, async (c) => {
     })
     .sort((a, b) => order[a.state] - order[b.state] || a.due_date.localeCompare(b.due_date) || a.name.localeCompare(b.name));
   return c.json({ recurring: items });
-});
+}
+recurring.post("/recurring-list", requireAuth, listRecurring);
 
 // ------------------------------------------------------------------ /recurring-pay
 recurring.post("/recurring-pay", requireAuth, async (c) => {

@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import type { AppEnv } from "../lib/http";
 import { readBody } from "../lib/body";
 import { conflict, mapDbError } from "../lib/errors";
@@ -261,7 +261,7 @@ lendBorrow.post("/lend-borrow-reopen", requireAuth, async (c) => {
 
 // ------------------------------------------------------------------ /lend-borrow-list
 // Open ones first (soonest due date first, no due date last), then settled and written off, newest first.
-lendBorrow.post("/lend-borrow-list", requireAuth, async (c) => {
+export async function listLendBorrow(c: Context<AppEnv>) {
   await readBody(c, true);
   const s = scope(c);
   const { today } = await calendarOf(s);
@@ -312,4 +312,5 @@ lendBorrow.post("/lend-borrow-list", requireAuth, async (c) => {
   const due = (r: (typeof rows)[number]) => r.due_date ?? "9999-99-99";
   const open = rows.filter((r) => r.state === "open").sort((a, b) => due(a).localeCompare(due(b)));
   return c.json({ records: [...open, ...rows.filter((r) => r.state !== "open")] });
-});
+}
+lendBorrow.post("/lend-borrow-list", requireAuth, listLendBorrow);

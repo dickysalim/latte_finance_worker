@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import type { AppEnv } from "../lib/http";
 import { readBody } from "../lib/body";
 import { conflict, mapDbError, notFound } from "../lib/errors";
@@ -243,7 +243,7 @@ budget.post("/budget-delete", requireAuth, async (c) => {
 });
 
 // ------------------------------------------------------------------ /budget-list
-budget.post("/budget-list", requireAuth, async (c) => {
+export async function listBudgets(c: Context<AppEnv>) {
   const body = await readBody(c, true);
   const s = scope(c);
   const { today, startDay } = await calendarOf(s);
@@ -284,4 +284,5 @@ budget.post("/budget-list", requireAuth, async (c) => {
     return { ...b, state, cycle_amount, adjusted, spent, remaining: roundMoney(cycle_amount - spent) };
   });
   return c.json({ budgets, cycle });
-});
+}
+budget.post("/budget-list", requireAuth, listBudgets);

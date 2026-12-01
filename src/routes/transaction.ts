@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import type { AppEnv } from "../lib/http";
+import type { AppEnv, Ctx } from "../lib/http";
 import { readBody } from "../lib/body";
 import { conflict, forbidden, mapDbError, notFound } from "../lib/errors";
 import { requireAuth } from "../lib/auth";
@@ -26,7 +26,7 @@ const PLAIN = { created_via_solms: 0, installment_term: 0, transfer_id: "-", ref
 
 // ------------------------------------------------------------------ /transaction-create
 // An expense or an income. Transfers, adjustments and opening balances have their own routes.
-transaction.post("/transaction-create", requireAuth, async (c) => {
+export async function createTransaction(c: Ctx) {
   const body = await readBody(c);
   const s = scope(c);
   const name = trimmed(body.name);
@@ -63,14 +63,16 @@ transaction.post("/transaction-create", requireAuth, async (c) => {
     installment_term: term,
     flagged: flagged ? 1 : 0,
     exclude_from_pnl: excluded ? 1 : 0,
+    created_via_solms: c.get("viaSolms") ? 1 : 0,
   };
   await runBatch(s.db, [insertStmt(s, "app_transaction", row, id)], mapDbError);
   return c.json({ id }, 201);
-});
+}
+transaction.post("/transaction-create", requireAuth, createTransaction);
 
 // ------------------------------------------------------------------ /transfer-create
 // Exactly two rows with one transfer id, saved together.
-transaction.post("/transfer-create", requireAuth, async (c) => {
+export async function createTransfer(c: Ctx) {
   const body = await readBody(c);
   const s = scope(c);
   const name = trimmed(body.name);
@@ -92,10 +94,52 @@ transaction.post("/transfer-create", requireAuth, async (c) => {
       account_id: accountId,
       transaction_type: type,
       transfer_id: transferId,
+      created_via_solms: c.get("viaSolms") ? 1 : 0,
     });
   await runBatch(s.db, [leg("transfer_out", body.from_account_id), leg("transfer_in", body.to_account_id)], mapDbError);
   return c.json({ id: transferId }, 201);
-});
+}
+transaction.post("/transfer-create", requireAuth, createTransfer);
+
+// ------------------------------------------------------------------ receipt
+// Several expenses of one receipt, saved together under one receipt id (see /solms-receipt in the design).
+export async function createReceipt(c: Ctx) {
+  const body = await readBody(c);
+  const s = scope(c);
+  const items = Array.isArray(body.items) ? (body.items as Record<string, unknown>[]) : [];
+  const vendor = trimmed(body.vendor_name);
+  const rows = items.map((i) => ({ name: trimmed(i?.name), description: trimmed(i?.description), amount: i?.amount, category_id: i?.category_id }));
+  failOnFields({
+    date: isRealDate(body.date) ? null : "Date must be YYYY-MM-DD",
+    vendor_name: vendor.length <= 100 ? null : "Vendor is at most 100 characters",
+    items:
+      rows.length >= 1 && rows.length <= 50 && rows.every((r) => !entryNameError(r.name) && !amountError(r.amount) && r.description.length <= 500)
+        ? null
+        : "1 to 50 items, each with a name of 1 to 100 characters and an amount more than 0",
+  });
+  await requireAccount(s, body.account_id);
+  for (const categoryId of new Set(rows.map((r) => r.category_id))) {
+    const group = await categoryType(s, categoryId);
+    if (!group) throw notFound("Category not found");
+    if (group !== "expense") throw conflict("category_type", "Category does not match the type");
+  }
+
+  const receiptId = newId();
+  const ids = rows.map(() => newId());
+  await runBatch(
+    s.db,
+    rows.map((r, n) =>
+      insertStmt(
+        s,
+        "app_transaction",
+        { ...PLAIN, ...r, date: body.date, account_id: body.account_id, transaction_type: "expense", receipt_id: receiptId, vendor_name: vendor, created_via_solms: c.get("viaSolms") ? 1 : 0 },
+        ids[n],
+      ),
+    ),
+    mapDbError,
+  );
+  return c.json({ receipt_id: receiptId, ids }, 201);
+}
 
 type Row = {
   id: string;

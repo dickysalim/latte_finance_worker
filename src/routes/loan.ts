@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import type { AppEnv } from "../lib/http";
 import { readBody } from "../lib/body";
 import { conflict, mapDbError } from "../lib/errors";
@@ -132,7 +132,7 @@ loan.post("/loan-delete", requireAuth, async (c) => {
 });
 
 // ------------------------------------------------------------------ /loan-list
-loan.post("/loan-list", requireAuth, async (c) => {
+export async function listLoans(c: Context<AppEnv>) {
   await readBody(c, true);
   const s = scope(c);
   const { today, startDay } = await calendarOf(s);
@@ -170,7 +170,8 @@ loan.post("/loan-list", requireAuth, async (c) => {
     };
   });
   return c.json({ loans });
-});
+}
+loan.post("/loan-list", requireAuth, listLoans);
 
 // ------------------------------------------------------------------ /loan-pay
 loan.post("/loan-pay", requireAuth, async (c) => {
