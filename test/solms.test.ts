@@ -110,8 +110,15 @@ describe("/solms-confirm", () => {
     const other = await t.newHouseholdUser("confirm2@example.com", "confirmer2");
     expect((await t.confirm(id, other.access)).status).toBe(404);
     expect(await made(t.u.household)).toEqual([]);
-    expect((await t.confirm(id)).status).toBe(201);
+    await run(
+      "INSERT INTO agent_short_term_memory (household_id, user_id, session_id, part_id, role, content) VALUES (?, ?, ?, ?, 'assistant', 'Check it')",
+      t.u.household, t.u.id, crypto.randomUUID(), crypto.randomUUID(),
+    );
+    const first = await t.confirm(id);
+    expect(first.status).toBe(201);
+    expect(first.json.reply).toBe("Done, it's saved in your Transactions.");
     expect((await t.confirm(id)).status).toBe(409);
+    expect(await rows("SELECT content FROM agent_short_term_memory WHERE user_id = ? ORDER BY id", t.u.id)).toEqual([{ content: "Check it" }, { content: first.json.reply }]);
     expect(await made(t.u.household)).toEqual([{ name: "Coffee", created_via_solms: 1 }]);
     expect(await row("SELECT status FROM agent_proposal WHERE id = ?", id)).toEqual({ status: "confirmed" });
   });

@@ -44,6 +44,8 @@ solms.post("/solms-chat", requireAuth, async (c) => {
 // ------------------------------------------------------------------ /solms-confirm
 // The Confirm button on a proposal card. Only the person Solms proposed it to can press it.
 const ADD = { transaction: addTransaction, transfer: addTransfer, receipt: addReceipt };
+/** When the proposal came without its own words. */
+const SAVED = "Done, it's saved in your Transactions.";
 
 solms.post("/solms-confirm", requireAuth, async (c) => {
   const body = await readBody(c);
@@ -57,7 +59,18 @@ solms.post("/solms-confirm", requireAuth, async (c) => {
   c.set("viaSolms", true);
   // Decided in the same batch as the money: a second press is refused by the database and saves nothing.
   const decide = db.prepare("UPDATE agent_proposal SET status = 'confirmed', decided_at = unixepoch() WHERE id = ?").bind(found.id);
-  return await ADD[found.kind](c, JSON.parse(found.payload), [decide]);
+  const { done_message, ...payload } = JSON.parse(found.payload) as Record<string, unknown>;
+  const reply = typeof done_message === "string" && done_message ? done_message : SAVED;
+  // Solms' answer joins the chat he is in, so the history and his own memory have it.
+  const say = db
+    .prepare(
+      `INSERT INTO agent_short_term_memory (household_id, user_id, session_id, part_id, role, content)
+       SELECT household_id, user_id, session_id, part_id, 'assistant', ? FROM agent_short_term_memory
+        WHERE household_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1`,
+    )
+    .bind(reply, hid, uid);
+  const saved = await ADD[found.kind](c, payload, [decide, say]);
+  return c.json({ ...(await saved.json<object>()), reply }, 201);
 });
 
 // ------------------------------------------------------------------ /solms-image
