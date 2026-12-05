@@ -6,7 +6,7 @@ export type EmailMessage = { to: string; subject: string; text: string };
 /** `proposals` are the cards the reply shows, as the agent made them. */
 export type SolmsReply = { reply: string; mood?: string; closed?: string; proposals: object[] };
 
-export type SolmsTurn = { householdId: string; userId: string; userName: string; timezone: string; message: string; imageId?: string };
+export type SolmsTurn = { householdId: string; userId: string; userName: string; timezone: string; message: string; imageId?: string; greet?: boolean };
 
 /**
  * Everything a route needs from the outside world. Routes read these through

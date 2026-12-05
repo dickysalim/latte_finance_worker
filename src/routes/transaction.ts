@@ -385,7 +385,7 @@ export async function listTransactions(c: Ctx) {
   const [page, count] = await db.batch([
     db
       .prepare(
-        `SELECT t.id, t."date", t.name, t.description, t.amount, t.transaction_type AS type, t.installment_term, t.flagged, t.exclude_from_pnl, t.created_via_solms, t.receipt_id, t.vendor_name, t.ref_type,
+        `SELECT t.id, t."date", t.name, t.description, t.amount, t.transaction_type AS type, t.installment_term, t.flagged, t.exclude_from_pnl, t.created_via_solms, t.receipt_id, t.vendor_name, t.ref_type, t.created_at,
                 t.category_id, CASE WHEN k.is_active = 0 THEN '(Deleted)' ELSE k.name END AS category_name, k.icon AS category_icon, g.color AS group_color,
                 t.created_by, g.id AS group_id, g.name AS group_name, g.icon AS group_icon,
                 (SELECT o.account_id FROM app_transaction o

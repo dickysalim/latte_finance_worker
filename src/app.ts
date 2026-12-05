@@ -16,6 +16,7 @@ import { ccBill } from "./routes/cc-bill";
 import { budget } from "./routes/budget";
 import { lendBorrow } from "./routes/lend-borrow";
 import { solms } from "./routes/solms";
+import { mountHome } from "./routes/home";
 import { handleErrors } from "./lib/handle-errors";
 
 const ALLOWED_ORIGINS = [
@@ -66,6 +67,8 @@ export function createApp(deps?: Deps) {
   app.route("/", budget);
   app.route("/", lendBorrow);
   app.route("/", solms);
+  // Runs the routes above for Home in one call.
+  mountHome(app);
 
   handleErrors(app);
 

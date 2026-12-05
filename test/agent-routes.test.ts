@@ -49,4 +49,23 @@ describe("agent/ routes", () => {
     }
     expect((await call("/agent/accounts")).status).toBe(200);
   });
+
+  it("total spending by category and by month, only for the household", async () => {
+    const { u, api, call } = await setup("agent-s@example.com", "agents");
+    const token = u.access;
+    const bank = (await api("/account-create", { name: "Bank", type: "bank_account", opening_balance: 1000 }, { token })).json.id;
+    const { groups } = (await api("/category-list", {}, { token })).json;
+    const expense = groups.find((g: any) => g.type === "expense").categories[0].id;
+    for (const [date, amount] of [["2026-01-05", 100], ["2026-01-20", 50], ["2026-02-03", 30]] as const) {
+      expect((await api("/transaction-create", { type: "expense", date, name: "Lunch", amount, category_id: expense, account_id: bank }, { token })).status).toBe(201);
+    }
+    const byCategory = await call("/agent/spending", { from: "2026-01-01", to: "2026-01-31" });
+    expect(byCategory.json.totals).toMatchObject([{ type: "expense", total: 150, count: 2 }]);
+    const byMonth = await call("/agent/spending", { from: "2026-01-01", to: "2026-02-28", by: "month" });
+    expect(byMonth.json.totals.map((r: any) => [r.month, r.total])).toEqual([["2026-01", 150], ["2026-02", 30]]);
+    expect((await call("/agent/spending", { from: "2026-02-01", to: "2026-01-01" })).status).toBe(422);
+    expect((await call("/agent/spending", { from: "2026-01-01", to: "2026-01-31", by: "day" })).status).toBe(422);
+    const other = await setup("agent-s2@example.com", "agents2");
+    expect((await other.call("/agent/spending", { from: "2026-01-01", to: "2026-01-31" })).json.totals).toEqual([]);
+  });
 });

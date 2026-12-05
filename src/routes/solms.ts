@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { Hono, type Context } from "hono";
 import { limit, type AppEnv } from "../lib/http";
 import { readBody } from "../lib/body";
@@ -34,48 +35,58 @@ solms.post("/solms-chat", requireAuth, async (c) => {
   if (imageId && !(await c.env.PHOTOS.head(`${hid}/${uid}/${imageId}`))) throw notFound("Photo not found");
   await limit(c, `solms:${uid}`, 20);
 
-  // The token can outlive a membership: check the person is in this household now.
+  return c.json(await c.get("deps").askSolms({ ...(await speaker(c, uid, hid)), message, imageId }));
+});
+
+/** Who is talking, as the agent needs it. The token can outlive a membership: check the person is in this household now. */
+async function speaker(c: Context<AppEnv>, uid: string, hid: string) {
   const who = await c.env.DB.prepare(
     "SELECT u.name, s.timezone FROM tenant_user u JOIN app_household_setting s ON s.household_id = u.household_id WHERE u.id = ? AND u.household_id = ? AND u.is_active = 1",
   )
     .bind(uid, hid)
     .first<{ name: string; timezone: string }>();
   if (!who) throw forbidden();
+  return { householdId: hid, userId: uid, userName: who.name, timezone: who.timezone };
+}
 
-  return c.json(await c.get("deps").askSolms({ householdId: hid, userId: uid, userName: who.name, timezone: who.timezone, message, imageId }));
+/** His hello when the chat opens, in the way this person talks. */
+solms.post("/solms-greet", requireAuth, async (c) => {
+  const { uid, hid } = c.get("auth");
+  if (!hid) throw forbidden("Please complete first login first");
+  await limit(c, `solms-greet:${uid}`, 20);
+  return c.json(await c.get("deps").askSolms({ ...(await speaker(c, uid, hid)), message: "", greet: true }));
 });
 
 // ------------------------------------------------------------------ /solms-confirm, /solms-cancel, /solms-swap
 // What the person does with a proposal card. Only the person Solms proposed it to can.
 const SAVE = { transaction: addTransaction, transfer: addTransfer, receipt: addReceipt, recurring: payRecurring, loan: payLoan, cc_bill: payCcBill, edit: editTransactions };
-/** When the proposal came without its own words. King Sol speaks Indonesian unless the person does not. */
-const SAVED = "Titah dilaksanakan, sudah tercatat.";
+/** Stands in the chat while the money is saved, and stays when there is no account to report. */
+const SAVED = "Tercatat.";
 const DROPPED = "Baiklah, tidak jadi dicatat.";
 const DROPPED_EN = "As you wish, nothing saved.";
-/** Where his line wants the money that is left. */
+/** Lines proposed before the app wrote the figure itself had a place for it. */
 const LEFT = "{balance}";
 
-/** "Rp 1.250.000", cents only when there are some. Neither the sign nor the space breaks, so a figure stays in one piece. */
-const rupiah = (n: number) => `${n < 0 ? "-\u2060" : ""}Rp\u00a0${Math.abs(n).toLocaleString("id-ID", { maximumFractionDigits: 2 })}`;
+/** "Rp. 1.250.000", cents only when there are some. Neither the sign nor the space breaks, so a figure stays in one piece. */
+const rupiah = (n: number) => `${n < 0 ? "-\u2060" : ""}Rp.\u00a0${Math.abs(n).toLocaleString("id-ID", { maximumFractionDigits: 2 })}`;
 
 /**
- * His line with what the account has left after saving, in bold (`**`). The account is the one paid from, or the one
- * money came into; on a credit card the figure is what is left of its limit. A line without a place for it gets one more sentence.
+ * What he says once it is saved: what the account has left, in bold (`**`), then his wish if he had one. The account is
+ * the one paid from, or the one money came into; on a credit card the figure is what is left of its limit.
  */
-async function withBalance(c: Context<AppEnv>, payload: Record<string, unknown>, line: string): Promise<string> {
+async function savedReply(c: Context<AppEnv>, payload: Record<string, unknown>, wish: unknown): Promise<string> {
   const { db, hid } = scope(c);
   const id = payload.from_account_id ?? payload.account_id;
   const account = await db
     .prepare(`SELECT a.name, a.type, a.credit_limit, ${BALANCE_SQL} AS balance FROM app_financial_account a WHERE a.household_id = ? AND a.id = ?`)
     .bind(hid, id)
     .first<{ name: string; type: string; credit_limit: number | null; balance: number }>();
-  if (!account) return line.replaceAll(LEFT, "").trim();
+  if (!account) return SAVED;
   const card = account.type === "credit_card";
   // A card's balance is negative by what is used.
   const left = card ? Math.round(((account.credit_limit ?? 0) + account.balance) * 100) / 100 : account.balance;
-  const figure = `**${rupiah(left)}**`;
-  if (line.includes(LEFT)) return line.replaceAll(LEFT, figure);
-  return `${line} ${card ? "Sisa limit" : "Sisa saldo"} ${account.name}: ${figure}.`;
+  const line = `${card ? "Kartu Kredit" : "Bank"} ${account.name} sisa **${rupiah(left)}**.`;
+  return typeof wish === "string" && wish && !wish.includes(LEFT) ? `${line} ${wish}` : line;
 }
 
 type Proposed = { id: string; kind: keyof typeof SAVE; payload: string; card: string; status: string };
@@ -120,17 +131,16 @@ solms.post("/solms-confirm", requireAuth, async (c) => {
   const found = await waiting(c, body);
   c.set("viaSolms", true);
   const { done_message, ...payload } = JSON.parse(found.payload) as Record<string, unknown>;
-  const line = typeof done_message === "string" && done_message ? done_message : SAVED;
   // Decided in the same batch as the money: a second press is refused by the database and saves nothing.
-  const saved = await SAVE[found.kind](c, payload, decideStmts(c, found.id, "confirmed", body.said, line));
+  const saved = await SAVE[found.kind](c, payload, decideStmts(c, found.id, "confirmed", body.said, SAVED));
   const made = await saved.json<{ receipt_id?: string }>();
   // What is left is only known now: the line in the chat gets it too.
-  const reply = await withBalance(c, payload, line);
+  const reply = await savedReply(c, payload, done_message);
   const { db, hid, uid } = scope(c);
   await db.batch([
     db
       .prepare("UPDATE agent_short_term_memory SET content = ? WHERE id = (SELECT max(id) FROM agent_short_term_memory WHERE household_id = ? AND user_id = ? AND role = 'assistant' AND content = ?)")
-      .bind(reply, hid, uid, line),
+      .bind(reply, hid, uid, SAVED),
     ...(made.receipt_id ? [db.prepare("UPDATE agent_proposal SET card = json_set(card, '$.receipt_id', ?) WHERE id = ?").bind(made.receipt_id, found.id)] : []),
   ]);
   return c.json({ ...made, reply }, 201);
@@ -179,6 +189,17 @@ solms.post("/solms-image", requireAuth, async (c) => {
   return c.json({ image_id: id }, 201);
 });
 
+// ------------------------------------------------------------------ /solms-photo
+// A photo the person sent, for their chat to show again. The key is built from the token: only their own.
+solms.post("/solms-photo", requireAuth, async (c) => {
+  const body = await readBody(c);
+  const { hid, uid } = scope(c);
+  const id = typeof body.image_id === "string" && /^[0-9a-f-]{36}$/.test(body.image_id) ? body.image_id : null;
+  const found = id ? await c.env.PHOTOS.get(`${hid}/${uid}/${id}`) : null;
+  if (!found) throw notFound("Photo not found");
+  return c.json({ photo: `data:image/jpeg;base64,${Buffer.from(await found.arrayBuffer()).toString("base64")}` });
+});
+
 // ------------------------------------------------------------------ /solms-history
 // The person's own chat: what they wrote and what Solms answered, not its tool calls or summaries.
 // `before` is the id of the oldest message already shown.
@@ -189,14 +210,14 @@ solms.post("/solms-history", requireAuth, async (c) => {
   failOnFields({ before: Number.isSafeInteger(before) ? null : "Not valid" });
   const { results } = await db
     .prepare(
-      `SELECT id, role, content FROM (
-         SELECT id, role, content FROM agent_short_term_memory
+      `SELECT id, role, content, image_id FROM (
+         SELECT id, role, content, image_id FROM agent_short_term_memory
           WHERE household_id = ? AND user_id = ? AND (role = 'user' OR (role = 'assistant' AND tool_calls IS NULL AND content <> ''))
           ORDER BY id DESC LIMIT ?
        ) WHERE id < ? ORDER BY id DESC LIMIT ?`,
     )
     .bind(hid, uid, HISTORY_MAX, before, HISTORY_PAGE + 1)
-    .all<{ id: number; role: "user" | "assistant"; content: string }>();
+    .all<{ id: number; role: "user" | "assistant"; content: string; image_id: string | null }>();
   const page = results.slice(0, HISTORY_PAGE).reverse();
   // The cards under those replies, with what became of them.
   const cards = await db
@@ -205,7 +226,7 @@ solms.post("/solms-history", requireAuth, async (c) => {
     .all<{ id: string; message_id: number; status: string; card: string }>();
   const messages = page.map((m) => {
     const proposals = cards.results.filter((p) => p.message_id === m.id).map((p) => ({ ...JSON.parse(p.card), id: p.id, status: p.status }));
-    return { id: m.id, from: m.role === "user" ? "me" : "solms", text: m.content, ...(proposals.length > 0 ? { proposals } : {}) };
+    return { id: m.id, from: m.role === "user" ? "me" : "solms", text: m.content, ...(m.image_id ? { image_id: m.image_id } : {}), ...(proposals.length > 0 ? { proposals } : {}) };
   });
   return c.json({ messages, more: results.length > HISTORY_PAGE });
 });

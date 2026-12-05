@@ -18,6 +18,19 @@ describe("/solms-chat", () => {
     expect(seen).toEqual([{ householdId: u.household, userId: u.id, userName: "alice test", timezone: "Asia/Jakarta", message: "hi" }]);
   });
 
+  it("asks the agent for a greeting for the logged-in person", async () => {
+    const { deps, api, newHouseholdUser } = makeHarness();
+    const seen: SolmsTurn[] = [];
+    deps.askSolms = async (turn) => {
+      seen.push(turn);
+      return { reply: "Hello", proposals: [] };
+    };
+    const u = await newHouseholdUser("carol@example.com", "carol");
+    expect((await api("/solms-greet", {})).status).toBe(401);
+    expect((await api("/solms-greet", {}, { token: u.access })).json).toEqual({ reply: "Hello", proposals: [] });
+    expect(seen).toEqual([{ householdId: u.household, userId: u.id, userName: "alice test", timezone: "Asia/Jakarta", message: "", greet: true }]);
+  });
+
   it("needs a login and a message", async () => {
     const { api, newHouseholdUser } = makeHarness();
     expect((await api("/solms-chat", { message: "hi" })).status).toBe(401);
@@ -78,6 +91,16 @@ describe("/solms-image", () => {
     expect((await api("/solms-chat", { message: "", image_id }, { token: b.access })).status).toBe(404);
     expect((await api("/solms-chat", { image_id }, { token: a.access })).status).toBe(200);
     expect(seen.at(-1)).toMatchObject({ message: "", imageId: image_id });
+
+    const photo = (token: string) => api("/solms-photo", { image_id }, { token });
+    expect((await photo(a.access)).json).toEqual({ photo: "data:image/jpeg;base64,/9j/4A==" });
+    expect((await photo(b.access)).status).toBe(404);
+    expect((await api("/solms-photo", { image_id: "../x" }, { token: a.access })).status).toBe(404);
+    await run(
+      "INSERT INTO agent_short_term_memory (household_id, user_id, session_id, part_id, role, content, image_id) VALUES (?, ?, ?, ?, 'user', '[photo]', ?)",
+      a.household, a.id, crypto.randomUUID(), crypto.randomUUID(), image_id,
+    );
+    expect((await api("/solms-history", {}, { token: a.access })).json.messages[0]).toMatchObject({ text: "[photo]", image_id });
   });
 });
 
@@ -102,13 +125,13 @@ describe("/solms-confirm", () => {
     const confirm = (id: string, token = u.access) => api("/solms-confirm", { id }, { token });
     return { u, api, newHouseholdUser, accounts, category, propose, confirm };
   }
-  it("puts what is left where his line asks for it, also in the chat, and the limit left on a credit card", async () => {
+  it("says what is left of the limit on a credit card, then his wish, also in the chat", async () => {
     const t = await setup("left@example.com", "lefter");
     await t.api("/account-create", { name: "Visa", type: "credit_card", icon: "card", credit_limit: 1000000, bill_day: 5 }, { token: t.u.access });
     const card = await row("SELECT id FROM app_financial_account WHERE household_id = ? AND name = 'Visa'", t.u.household);
     await run("INSERT INTO agent_short_term_memory (household_id, user_id, session_id, part_id, role, content) VALUES (?, ?, ?, ?, 'user', 'kopi')", t.u.household, t.u.id, crypto.randomUUID(), crypto.randomUUID());
-    const id = await t.propose("transaction", { type: "expense", date: "2026-01-05", name: "Coffee", amount: 25000, category_id: t.category.id, account_id: card.id, done_message: "Tercatat! Sisa limitmu {balance}, ya." });
-    const line = "Tercatat! Sisa limitmu **Rp\u00a0975.000**, ya.";
+    const id = await t.propose("transaction", { type: "expense", date: "2026-01-05", name: "Coffee", amount: 25000, category_id: t.category.id, account_id: card.id, done_message: "Selamat ulang tahun!" });
+    const line = "Kartu Kredit Visa sisa **Rp.\u00a0975.000**. Selamat ulang tahun!";
     expect((await t.confirm(id)).json.reply).toBe(line);
     expect((await row("SELECT content FROM agent_short_term_memory WHERE user_id = ? ORDER BY id DESC", t.u.id)).content).toBe(line);
   });
@@ -159,7 +182,7 @@ describe("/solms-confirm", () => {
     );
     const first = await t.confirm(id);
     expect(first.status).toBe(201);
-    expect(first.json.reply).toBe("Titah dilaksanakan, sudah tercatat. Sisa saldo Bank: **-\u2060Rp\u00a025.000**.");
+    expect(first.json.reply).toBe("Bank Bank sisa **-\u2060Rp.\u00a025.000**.");
     expect((await t.confirm(id)).status).toBe(409);
     expect(await rows("SELECT content FROM agent_short_term_memory WHERE user_id = ? ORDER BY id", t.u.id)).toEqual([{ content: "Check it" }, { content: first.json.reply }]);
     expect(await made(t.u.household)).toEqual([{ name: "Coffee", created_via_solms: 1 }]);
