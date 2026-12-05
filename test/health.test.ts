@@ -34,6 +34,12 @@ describe("CORS", () => {
     const res = await createApp().request("/health", { headers: { Origin: origin } }, env);
     expect(res.headers.get("access-control-allow-origin")).toBe(origin);
   });
+  it("the local dev origin is allowed only where it is set", async () => {
+    const phone = "http://dev-machine.local:4001";
+    const ask = (vars: Cloudflare.Env) => createApp().request("/health", { headers: { Origin: phone } }, vars);
+    expect((await ask({ ...env, DEV_ORIGIN: phone })).headers.get("access-control-allow-origin")).toBe(phone);
+    expect((await ask(env)).headers.get("access-control-allow-origin")).toBeNull();
+  });
   it("other origins get no CORS header, errors keep it for allowed ones", async () => {
     const bad = await createApp().request("/health", { headers: { Origin: "https://evil.example.com" } }, env);
     expect(bad.headers.get("access-control-allow-origin")).toBeNull();

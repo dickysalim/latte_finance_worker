@@ -33,7 +33,7 @@ export function createApp(deps?: Deps) {
   app.use(
     "*",
     cors({
-      origin: ALLOWED_ORIGINS,
+      origin: (origin, c) => (ALLOWED_ORIGINS.includes(origin) || origin === c.env.DEV_ORIGIN ? origin : null),
       allowMethods: ["GET", "POST", "OPTIONS"],
       allowHeaders: ["Authorization", "Content-Type"],
       maxAge: 86400,

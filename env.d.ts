@@ -6,6 +6,8 @@ declare namespace Cloudflare {
     /** The Solms agent worker (latte_finance_agent). */
     AGENT?: Fetcher;
     APP_URL: string;
+    /** Local dev only: one extra web origin, to open the app from a phone on the same network. Never set in production. */
+    DEV_ORIGIN?: string;
     /** Comma separated Google OAuth client ids (public). Empty until the Google client exists. */
     GOOGLE_CLIENT_IDS: string;
     /** "resend" sends through Resend (production). "log" sends nothing and logs the links (local, .dev.vars). */
