@@ -1,6 +1,7 @@
 import type { Ctx } from "./http";
 import { forbidden, notFound } from "./errors";
-import { todayIn } from "./dates";
+import { failOnFields } from "./validate";
+import { cycleOf, isRealDate, todayIn } from "./dates";
 import { newId } from "./crypto";
 
 /** What every household route needs, or 403 before first login is done. */
@@ -86,4 +87,12 @@ export async function requireRow<T>({ db, hid }: Scope, table: string, id: unkno
     .first<T>();
   if (!found) throw notFound(message);
   return found;
+}
+
+/** The cycle a list is asked about: the one holding `date`, or today's. `asOf` is the day things count as started by. */
+export function askedCycle(date: unknown, today: string, startDay: number) {
+  const asked = sent(date) ? date : null;
+  failOnFields({ date: asked === null || isRealDate(asked) ? null : "Date must be YYYY-MM-DD" });
+  const cycle = cycleOf(isRealDate(asked) ? asked : today, startDay);
+  return { cycle, asOf: asked === null ? today : cycle.end };
 }

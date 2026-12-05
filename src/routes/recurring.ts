@@ -6,8 +6,8 @@ import { requireAuth } from "../lib/auth";
 import { newId } from "../lib/crypto";
 import { runBatch } from "../lib/accounts";
 import { amountError, entryNameError, failOnFields, flagError, isMoney } from "../lib/validate";
-import { cycleOf, dueIn, isRealDate } from "../lib/dates";
-import { calendarOf, categoryType, guardedTransactionStmt, insertStmt, nameUsed, requireAccount, requireRow, scope, sent, trimmed, updateStmt } from "../lib/ledger";
+import { cycleOf, dueIn, isRealDate, type Cycle } from "../lib/dates";
+import { askedCycle, calendarOf, categoryType, guardedTransactionStmt, insertStmt, nameUsed, requireAccount, requireRow, scope, sent, trimmed, updateStmt } from "../lib/ledger";
 
 export const recurring = new Hono<AppEnv>();
 
@@ -44,6 +44,9 @@ function check(v: Values) {
   });
 }
 
+/** Its day in this cycle falls after the end date: nothing more is owed. */
+const endedIn = (r: { end_date: string | null; recurring_day: number }, cycle: Cycle) => r.end_date !== null && dueIn(cycle, r.recurring_day) > r.end_date;
+
 // ------------------------------------------------------------------ /recurring-create
 recurring.post("/recurring-create", requireAuth, async (c) => {
   const body = await readBody(c);
@@ -73,6 +76,8 @@ recurring.post("/recurring-update", requireAuth, async (c) => {
   const body = await readBody(c);
   const s = scope(c);
   const found = await requireRow<Row>(s, TABLE, body.id, GONE);
+  const { today, startDay } = await calendarOf(s);
+  if (endedIn(found, cycleOf(today, startDay))) throw conflict("recurring_ended", "This one has ended");
   const keep = <T>(v: unknown, old: T) => (sent(v) ? v : old);
   const values = {
     name: sent(body.name) ? trimmed(body.name) : found.name,
@@ -114,34 +119,39 @@ recurring.post("/recurring-delete", requireAuth, async (c) => {
 
 // ------------------------------------------------------------------ /recurring-list
 export async function listRecurring(c: Context<AppEnv>) {
-  await readBody(c, true);
+  const body = await readBody(c, true);
   const s = scope(c);
   const { today, startDay } = await calendarOf(s);
-  const cycle = cycleOf(today, startDay);
+  // `date` looks at the cycle holding it, as Home does for a past month. Today's cycle when left out.
+  const { cycle, asOf } = askedCycle(body.date, today, startDay);
   const result = await s.db
     .prepare(
       `SELECT r.id, r.name, r.description, r.recurring_day, r.amount, r.category_id, r.account_id, r.auto_settle, r.start_date, r.end_date,
               g.type AS kind, k.name AS category_name, k.icon AS category_icon, g.color, a.name AS account_name,
               EXISTS (SELECT 1 FROM app_transaction t WHERE t.household_id = r.household_id AND t.ref_type = 'recurring' AND t.ref_id = r.id
-                        AND t.is_active = 1 AND t."date" BETWEEN ?2 AND ?3) AS paid
+                        AND t.is_active = 1 AND t."date" BETWEEN ?2 AND ?3) AS paid,
+              h.payment_count, h.average_amount
        FROM ${TABLE} r
+       LEFT JOIN (SELECT ref_id, COUNT(*) AS payment_count, CAST(AVG(amount) AS INTEGER) AS average_amount FROM app_transaction
+                   WHERE household_id = ?1 AND ref_type = 'recurring' AND is_active = 1 GROUP BY ref_id) h ON h.ref_id = r.id
        JOIN app_transaction_category k ON k.household_id = r.household_id AND k.id = r.category_id
        JOIN app_transaction_group g ON g.household_id = k.household_id AND g.id = k.group_id
        JOIN app_financial_account a ON a.household_id = r.household_id AND a.id = r.account_id
        WHERE r.household_id = ?1 AND r.is_active = 1`,
     )
     .bind(s.hid, cycle.start, cycle.end)
-    .all<Row & { paid: number }>();
+    .all<Row & { paid: number; payment_count: number | null; average_amount: number | null }>();
   // Upcoming and ended ones are listed too, so they can still be changed or deleted.
   const order = { active: 0, upcoming: 1, ended: 2 };
   const items = result.results
     .map((r) => {
       const due_date = dueIn(cycle, r.recurring_day);
-      const state: keyof typeof order = r.start_date > today ? "upcoming" : r.end_date !== null && due_date > r.end_date ? "ended" : "active";
+      const state: keyof typeof order = r.start_date > asOf ? "upcoming" : endedIn(r, cycle) ? "ended" : "active";
       const paid = r.paid === 1;
       // The due day has gone by unpaid. A day before the start date was never owed.
       const overdue = state === "active" && !paid && due_date < today && due_date >= r.start_date;
-      return { ...r, auto_settle: r.auto_settle === 1, paid, due_date, state, overdue };
+      // What was paid or received on it so far; the average (whole rupiah) is the guess for an amount that varies.
+      return { ...r, auto_settle: r.auto_settle === 1, payment_count: r.payment_count ?? 0, paid, due_date, state, overdue };
     })
     .sort((a, b) => order[a.state] - order[b.state] || a.due_date.localeCompare(b.due_date) || a.name.localeCompare(b.name));
   return c.json({ recurring: items });
@@ -149,8 +159,8 @@ export async function listRecurring(c: Context<AppEnv>) {
 recurring.post("/recurring-list", requireAuth, listRecurring);
 
 // ------------------------------------------------------------------ /recurring-pay
-recurring.post("/recurring-pay", requireAuth, async (c) => {
-  const body = await readBody(c);
+/** `also` is saved in the same batch. A refused payment saves nothing, so its statements must look at `changes()`. */
+export async function payRecurring(c: Context<AppEnv>, body: Record<string, unknown>, also: D1PreparedStatement[] = []) {
   const s = scope(c);
   const found = await requireRow<Row>(s, TABLE, body.id, GONE);
   const { today, startDay } = await calendarOf(s);
@@ -167,7 +177,7 @@ recurring.post("/recurring-pay", requireAuth, async (c) => {
   await requireAccount(s, accountId);
 
   const cycle = cycleOf(date as string, startDay);
-  if (found.end_date !== null && dueIn(cycle, found.recurring_day) > found.end_date) throw conflict("recurring_ended", "This one has ended");
+  if (endedIn(found, cycle)) throw conflict("recurring_ended", "This one has ended");
   const id = newId();
   const [saved] = await runBatch(
     s.db,
@@ -189,9 +199,11 @@ recurring.post("/recurring-pay", requireAuth, async (c) => {
         `NOT EXISTS (SELECT 1 FROM app_transaction WHERE household_id = ? AND ref_type = 'recurring' AND ref_id = ? AND is_active = 1 AND "date" BETWEEN ? AND ?)`,
         [s.hid, found.id, cycle.start, cycle.end],
       ),
+      ...also,
     ],
     mapDbError,
   );
   if (!saved!.meta.changes) throw conflict("recurring_paid", "Already paid this cycle");
   return c.json({ id }, 201);
-});
+}
+recurring.post("/recurring-pay", requireAuth, async (c) => payRecurring(c, await readBody(c)));

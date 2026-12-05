@@ -4,7 +4,7 @@ import { ApiError, solmsUnavailable } from "./errors";
 export type GoogleProfile = { sub: string; email: string; emailVerified: boolean; name: string };
 export type EmailMessage = { to: string; subject: string; text: string };
 /** `proposals` are the cards the reply shows, as the agent made them. */
-export type SolmsReply = { reply: string; proposals: object[] };
+export type SolmsReply = { reply: string; mood?: string; closed?: string; proposals: object[] };
 
 export type SolmsTurn = { householdId: string; userId: string; userName: string; timezone: string; message: string; imageId?: string };
 
@@ -75,8 +75,9 @@ async function rateLimit(key: string, max: number, _windowSeconds: number, env?:
 async function askSolms(turn: SolmsTurn, env?: Cloudflare.Env): Promise<SolmsReply> {
   try {
     const res = await env!.AGENT!.fetch("https://agent/chat", { method: "POST", body: JSON.stringify(turn) });
-    const { reply, proposals } = (await res.json()) as { reply?: unknown; proposals?: object[] };
-    if (res.ok && typeof reply === "string") return { reply, proposals: proposals ?? [] };
+    const { reply, mood, closed, proposals } = (await res.json()) as { reply?: unknown; mood?: unknown; closed?: unknown; proposals?: object[] };
+    // `mood` is the face Solms makes while saying it; `closed` is what became of the cards that were waiting.
+    if (res.ok && typeof reply === "string") return { reply, ...(typeof mood === "string" ? { mood } : {}), ...(typeof closed === "string" ? { closed } : {}), proposals: proposals ?? [] };
     console.error(`agent answered ${res.status}`);
   } catch (err) {
     console.error("agent unreachable:", err instanceof Error ? err.message : err);

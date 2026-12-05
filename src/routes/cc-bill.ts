@@ -57,6 +57,8 @@ ccBill.post("/cc-bill-update", requireAuth, async (c) => {
   const s = scope(c);
   const found = await requireRow<Row>(s, TABLE, body.id, GONE);
   if (sent(body.account_id) && body.account_id !== found.account_id) throw conflict("bill_card_fixed", "The card of a bill cannot change");
+  const paid = await s.db.prepare(`SELECT (${PAID_SQL}) AS paid`).bind(s.hid, found.id).first<{ paid: number }>();
+  if (paid!.paid >= found.amount) throw conflict("bill_paid", "Paid in full, it cannot be changed");
   const row = {
     date: sent(body.date) ? body.date : found.date,
     amount: sent(body.amount) ? body.amount : found.amount,
@@ -79,8 +81,8 @@ ccBill.post("/cc-bill-delete", requireAuth, async (c) => {
 
 // ------------------------------------------------------------------ /cc-bill-pay
 // One transfer of two rows: out of the paying account, into the card.
-ccBill.post("/cc-bill-pay", requireAuth, async (c) => {
-  const body = await readBody(c);
+/** `also` is saved in the same batch. A refused payment saves nothing, so its statements must look at `changes()`. */
+export async function payCcBill(c: Context<AppEnv>, body: Record<string, unknown>, also: D1PreparedStatement[] = []) {
   const s = scope(c);
   const found = await requireRow<Row>(s, TABLE, body.bill_id, GONE);
   await requireAccount(s, body.from_account_id);
@@ -111,12 +113,14 @@ ccBill.post("/cc-bill-pay", requireAuth, async (c) => {
     [
       guardedTransactionStmt(s, newId(), row("transfer_out", body.from_account_id), guard, binds),
       guardedTransactionStmt(s, newId(), row("transfer_in", found.account_id), guard, binds),
+      ...also,
     ],
     mapDbError,
   );
   if (!saved!.meta.changes) throw conflict("over_remaining", "More than the remaining amount");
   return c.json({ transfer_id: id }, 201);
-});
+}
+ccBill.post("/cc-bill-pay", requireAuth, async (c) => payCcBill(c, await readBody(c)));
 
 // ------------------------------------------------------------------ /cc-bill-list
 export async function listCcBills(c: Context<AppEnv>) {
@@ -126,14 +130,17 @@ export async function listCcBills(c: Context<AppEnv>) {
     .prepare(
       `SELECT b.id, b.account_id, a.name AS account_name, b."date", b.amount, b.minimum_payment,
               ROUND(COALESCE((SELECT SUM(t.amount) FROM app_transaction t WHERE t.household_id = b.household_id AND t.ref_type = 'cc_bill' AND t.ref_id = b.id
-                        AND t.is_active = 1 AND t.transaction_type = 'transfer_in'), 0), 2) AS paid
+                        AND t.is_active = 1 AND t.transaction_type = 'transfer_in'), 0), 2) AS paid,
+              (SELECT t.account_id FROM app_transaction t JOIN ${TABLE} x ON x.household_id = t.household_id AND x.id = t.ref_id
+                WHERE t.household_id = b.household_id AND t.ref_type = 'cc_bill' AND t.is_active = 1 AND t.transaction_type = 'transfer_out' AND x.account_id = b.account_id
+                ORDER BY t."date" DESC, t.created_at DESC LIMIT 1) AS last_paid_from
        FROM ${TABLE} b
        JOIN app_financial_account a ON a.household_id = b.household_id AND a.id = b.account_id
        WHERE b.household_id = ?1 AND b.is_active = 1 AND (?2 IS NULL OR b.account_id = ?2)
        ORDER BY b."date" DESC, a.name COLLATE NOCASE, b.id`,
     )
     .bind(s.hid, typeof body.account_id === "string" ? body.account_id : null)
-    .all<Row & { paid: number }>();
+    .all<Row & { paid: number; last_paid_from: string | null }>();
   const bills = result.results.map((b) => {
     const remaining = Math.max(0, Math.round((b.amount - b.paid) * 100) / 100);
     return { ...b, remaining, settled: remaining === 0 };

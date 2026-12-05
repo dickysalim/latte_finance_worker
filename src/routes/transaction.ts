@@ -7,7 +7,7 @@ import { newId } from "../lib/crypto";
 import { runBatch } from "../lib/accounts";
 import { amountError, entryNameError, failOnFields, flagError, roundMoney } from "../lib/validate";
 import { isRealDate } from "../lib/dates";
-import { categoryType, insertStmt, requireAccount, requireRow, scope, sent, trimmed, updateStmt } from "../lib/ledger";
+import { categoryType, insertStmt, requireAccount, requireRow, scope, sent, trimmed, updateStmt, type Scope } from "../lib/ledger";
 import { FIRST, LEND_BORROW_REMAINING } from "./lend-borrow";
 
 export const transaction = new Hono<AppEnv>();
@@ -36,8 +36,12 @@ export async function addTransaction(c: Ctx, body: Record<string, unknown>, also
   const flagged = body.flagged ?? false;
   const excluded = body.exclude_from_pnl ?? false;
   const type = body.type;
+  // Rows with the same receipt id are one receipt. Left empty: none.
+  const receipt = trimmed(body.receipt_id) || "-";
   failOnFields({
     type: type === "expense" || type === "income" ? null : "Type must be expense or income",
+    receipt_id:
+      (!sent(body.receipt_id) || typeof body.receipt_id === "string") && receipt.length <= 100 && (receipt === "-" || type === "expense") ? null : "At most 100 characters, and only for an expense",
     ...entryChecks(body, name, description),
     installment_term:
       Number.isInteger(term) && (term as number) >= 0 && (term === 0 || type === "expense") ? null : "Installments must be 0 or more, and only for an expense",
@@ -64,6 +68,7 @@ export async function addTransaction(c: Ctx, body: Record<string, unknown>, also
     installment_term: term,
     flagged: flagged ? 1 : 0,
     exclude_from_pnl: excluded ? 1 : 0,
+    receipt_id: receipt,
     created_via_solms: c.get("viaSolms") ? 1 : 0,
   };
   await runBatch(s.db, [insertStmt(s, "app_transaction", row, id), ...also], mapDbError);
@@ -127,7 +132,7 @@ export async function addReceipt(c: Ctx, body: Record<string, unknown>, also: D1
     if (group !== "expense") throw conflict("category_type", "Category does not match the type");
   }
 
-  const receiptId = newId();
+  const receiptId = await nextReceiptId(s, vendor, body.date as string);
   const ids = rows.map(() => newId());
   const inserts = rows.map((r, n) =>
     insertStmt(
@@ -139,6 +144,19 @@ export async function addReceipt(c: Ctx, body: Record<string, unknown>, also: D1
   );
   await runBatch(s.db, [...inserts, ...also], mapDbError);
   return c.json({ receipt_id: receiptId, ids }, 201);
+}
+
+/** The vendor in lower case with _ for spaces, the date as ddmmyy, and a count among ids that start the same: `fresh_mart_031226_1`. */
+async function nextReceiptId({ db, hid }: Scope, vendor: string, date: string): Promise<string> {
+  const slug = (vendor.toLowerCase().replace(/\s+/g, "_") || "receipt").slice(0, 80);
+  const start = `${slug}_${date.slice(8, 10)}${date.slice(5, 7)}${date.slice(2, 4)}_`;
+  // Deleted ones count too, so a number is not handed out again.
+  const { results } = await db
+    .prepare("SELECT DISTINCT receipt_id AS id FROM app_transaction WHERE household_id = ? AND substr(receipt_id, 1, ?) = ?")
+    .bind(hid, [...start].length, start)
+    .all<{ id: string }>();
+  const used = results.map((r) => Number(r.id.slice(start.length))).filter(Number.isInteger);
+  return `${start}${Math.max(0, ...used) + 1}`;
 }
 
 type Row = {
@@ -190,6 +208,14 @@ async function mostFor({ db, hid }: ReturnType<typeof scope>, row: Row) {
 transaction.post("/transaction-update", requireAuth, async (c) => {
   const body = await readBody(c);
   const s = scope(c);
+  await runBatch(s.db, await updateWrites(s, body), mapDbError);
+  return c.json({});
+});
+
+/**
+ * The checked writes of one update, for the caller to run. `otherAccount`, only for a transfer, moves its other leg too.
+ */
+async function updateWrites(s: Scope, body: Record<string, unknown>, otherAccount?: unknown) {
   const found = await requireOwn(s, body.id);
   if (sent(body.type) || sent(body.transaction_type)) throw conflict("type_fixed", "Type cannot change");
 
@@ -230,12 +256,15 @@ transaction.post("/transaction-update", requireAuth, async (c) => {
     if (term > 0 && account.type !== "credit_card") throw conflict("not_a_card", "Installments need a credit card");
   }
   const transfer = found.transfer_id !== "-";
-  if (moved && transfer) {
-    const other = await s.db
-      .prepare("SELECT account_id FROM app_transaction WHERE household_id = ? AND transfer_id = ? AND id <> ? AND is_active = 1")
+  if (sent(otherAccount) && (!transfer || found.ref_type !== "no_ref")) throw conflict("other_account_fixed", "Only a plain transfer can change where the money goes");
+  let other: { id: string; account_id: string } | null = null;
+  if (transfer && (moved || sent(otherAccount))) {
+    other = await s.db
+      .prepare("SELECT id, account_id FROM app_transaction WHERE household_id = ? AND transfer_id = ? AND id <> ? AND is_active = 1")
       .bind(s.hid, found.transfer_id, found.id)
-      .first<{ account_id: string }>();
-    if (other?.account_id === accountId) throw conflict("same_account", "Choose two different accounts");
+      .first<{ id: string; account_id: string }>();
+    if (sent(otherAccount) && other && otherAccount !== other.account_id) await requireAccount(s, otherAccount);
+    if ((sent(otherAccount) ? otherAccount : other?.account_id) === accountId) throw conflict("same_account", "Choose two different accounts");
   }
   if (amount !== found.amount) {
     const most = await mostFor(s, found);
@@ -265,9 +294,35 @@ transaction.post("/transaction-update", requireAuth, async (c) => {
         .bind(date, name, description, amount, s.now, s.uid, s.hid, found.transfer_id, found.id),
     );
   }
-  await runBatch(s.db, writes, mapDbError);
-  return c.json({});
-});
+  if (sent(otherAccount) && other) writes.push(updateStmt(s, "app_transaction", other.id, { account_id: otherAccount }));
+  return writes;
+}
+
+// ------------------------------------------------------------------ a change Solms proposed
+type Change = { account_id: string; updates?: (Record<string, unknown> & { other_account_id?: string })[]; removes?: string[]; adds?: Record<string, unknown>[] };
+
+/**
+ * Changes to one saved record, saved with `also` in one batch: updates, and on a receipt items taken off or added.
+ * Everything is checked again here, as the record may have changed since it was proposed.
+ */
+export async function editTransactions(c: Ctx, payload: Record<string, unknown>, also: D1PreparedStatement[] = []) {
+  const s = scope(c);
+  const { updates = [], removes = [], adds = [] } = payload as Change;
+  const writes: D1PreparedStatement[] = [];
+  for (const { other_account_id, ...body } of updates) writes.push(...(await updateWrites(s, body, other_account_id)));
+  for (const id of removes) writes.push(updateStmt(s, "app_transaction", (await requireOwn(s, id)).id, { is_active: 0 }));
+  for (const item of adds) {
+    const name = trimmed(item.name);
+    const description = trimmed(item.description);
+    failOnFields(entryChecks(item, name, description));
+    if ((await categoryType(s, item.category_id)) !== "expense") throw conflict("category_type", "Category does not match the type");
+    await requireAccount(s, item.account_id);
+    const row = { ...PLAIN, date: item.date, name, description, amount: item.amount, category_id: item.category_id, account_id: item.account_id, transaction_type: "expense", receipt_id: item.receipt_id, vendor_name: item.vendor_name, created_via_solms: 1 };
+    writes.push(insertStmt(s, "app_transaction", row));
+  }
+  await runBatch(s.db, [...writes, ...also], mapDbError);
+  return c.json({}, 201);
+}
 
 // ------------------------------------------------------------------ /transaction-delete
 // Soft delete. A database trigger takes the other leg of a transfer with it.
@@ -284,7 +339,8 @@ type ListRow = Record<string, unknown> & { flagged: number; exclude_from_pnl: nu
 // ------------------------------------------------------------------ /transaction-list
 // Newest first, paged. Opening balances are never listed. Without an account filter a transfer is one line (its
 // outgoing leg); with one, the leg of that account is listed.
-transaction.post("/transaction-list", requireAuth, async (c) => {
+transaction.post("/transaction-list", requireAuth, (c) => listTransactions(c));
+export async function listTransactions(c: Ctx) {
   const body = await readBody(c, true);
   const { db, hid } = scope(c);
   const limit = body.limit ?? 20;
@@ -298,6 +354,7 @@ transaction.post("/transaction-list", requireAuth, async (c) => {
     account_id: optionalId(body.account_id),
     category_id: optionalId(body.category_id),
     receipt_id: optionalId(body.receipt_id),
+    search: !sent(body.search) || (typeof body.search === "string" && body.search.length <= 100) ? null : "At most 100 characters",
     flagged: !sent(body.flagged) ? null : flagError(body.flagged),
     limit: Number.isInteger(limit) && (limit as number) >= 1 && (limit as number) <= 100 ? null : "Limit must be 1 to 100",
     offset: Number.isInteger(offset) && (offset as number) >= 0 ? null : "Offset must be 0 or more",
@@ -316,6 +373,11 @@ transaction.post("/transaction-list", requireAuth, async (c) => {
   filter("t.account_id = ?", body.account_id);
   filter("t.category_id = ?", body.category_id);
   filter("t.receipt_id = ?", body.receipt_id);
+  // In the name, the shop or the description, in any case. instr, so % and _ are only letters.
+  if (sent(body.search)) {
+    where.push("instr(lower(t.name || ' ' || t.vendor_name || ' ' || t.description), lower(?)) > 0");
+    binds.push(body.search);
+  }
   filter("t.flagged = ?", sent(body.flagged) ? (body.flagged ? 1 : 0) : null);
   if (!sent(body.account_id)) where.push("NOT (t.transaction_type = 'transfer_in' AND t.transfer_id <> '-')");
   const matching = `FROM app_transaction t WHERE ${where.join(" AND ")}`;
@@ -323,7 +385,7 @@ transaction.post("/transaction-list", requireAuth, async (c) => {
   const [page, count] = await db.batch([
     db
       .prepare(
-        `SELECT t.id, t."date", t.name, t.description, t.amount, t.transaction_type AS type, t.installment_term, t.flagged, t.exclude_from_pnl, t.created_via_solms, t.receipt_id, t.vendor_name,
+        `SELECT t.id, t."date", t.name, t.description, t.amount, t.transaction_type AS type, t.installment_term, t.flagged, t.exclude_from_pnl, t.created_via_solms, t.receipt_id, t.vendor_name, t.ref_type,
                 t.category_id, CASE WHEN k.is_active = 0 THEN '(Deleted)' ELSE k.name END AS category_name, k.icon AS category_icon, g.color AS group_color,
                 t.created_by, g.id AS group_id, g.name AS group_name, g.icon AS group_icon,
                 (SELECT o.account_id FROM app_transaction o
@@ -343,7 +405,7 @@ transaction.post("/transaction-list", requireAuth, async (c) => {
   ]);
   const transactions = (page!.results as ListRow[]).map((t) => ({ ...t, flagged: t.flagged === 1, exclude_from_pnl: t.exclude_from_pnl === 1, created_via_solms: t.created_via_solms === 1 }));
   return c.json({ transactions, total: (count!.results as { n: number }[])[0]!.n });
-});
+}
 
 // ------------------------------------------------------------------ /adjust-create
 // Fixes a balance: adjust_up adds the amount, adjust_down subtracts it.

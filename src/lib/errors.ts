@@ -25,7 +25,7 @@ export const conflict = (code: string, message: string, details?: Record<string,
   new ApiError(409, code, message, undefined, details);
 export const tooLarge = () => new ApiError(413, "payload_too_large", "Request body is too large");
 export const invalid = (fields: Record<string, string>) => new ApiError(422, "validation_failed", "Some fields are invalid", fields);
-export const solmsUnavailable = () => new ApiError(502, "solms_unavailable", "Solms could not answer, please try again");
+export const solmsUnavailable = () => new ApiError(502, "solms_unavailable", "Maaf, aku belum bisa menjawab. Coba lagi ya.");
 export const rateLimited = () => new ApiError(429, "rate_limited", "Too many attempts, please wait a minute");
 
 /**

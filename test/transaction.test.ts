@@ -44,6 +44,20 @@ describe("/transaction-create", () => {
   });
 });
 
+describe("/transaction-create receipt id", () => {
+  it("keeps one on an expense, and refuses it on an income or when too long", async () => {
+    const t = await setup();
+    const expense = { ...t.base, type: "expense", category_id: t.category("expense"), account_id: t.bank };
+    const { id } = (await t.post("/transaction-create", { ...expense, receipt_id: " r-9 " })).json;
+    expect((await t.post("/transaction-list", { receipt_id: "r-9" })).json.transactions).toMatchObject([{ id }]);
+    const income = { ...t.base, type: "income", category_id: t.category("income"), account_id: t.bank };
+    expect((await t.post("/transaction-create", { ...income, receipt_id: "" })).status).toBe(201);
+    expect((await t.post("/transaction-create", { ...income, receipt_id: "r-9" })).status).toBe(422);
+    expect((await t.post("/transaction-create", { ...expense, receipt_id: "x".repeat(101) })).status).toBe(422);
+    expect((await t.post("/transaction-create", { ...expense, receipt_id: 7 })).status).toBe(422);
+  });
+});
+
 describe("/transfer-create", () => {
   it("saves two rows with one transfer id and refuses the same account twice", async () => {
     const t = await setup();

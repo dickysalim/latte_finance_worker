@@ -131,6 +131,8 @@ lendBorrow.post("/lend-borrow-update", requireAuth, async (c) => {
   const s = scope(c);
   const found = await requireRow<Row>(s, TABLE, body.id, GONE);
   stillOpen(found);
+  const { repaid, remaining } = await repaidOf(s, found.id);
+  if (remaining <= 0) throw conflict("settled", "This one is already settled");
   const keep = <T>(v: unknown, old: T) => (sent(v) ? v : old);
   const values = {
     name: sent(body.name) ? trimmed(body.name) : found.name,
@@ -152,7 +154,6 @@ lendBorrow.post("/lend-borrow-update", requireAuth, async (c) => {
   // null keeps the first transaction's own choice.
   const excluded = sent(body.exclude_from_pnl) ? excludedOr(body.exclude_from_pnl, true) : null;
   if (account_id !== found.account_id) await requireAccount(s, account_id);
-  const { repaid } = await repaidOf(s, found.id);
   if (roundMoney((values.amount as number) - (values.paid_offset as number) - repaid) < 0) {
     throw conflict("below_repaid", "The amount cannot be less than what is already paid back");
   }

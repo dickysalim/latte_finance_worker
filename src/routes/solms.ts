@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { limit, type AppEnv } from "../lib/http";
 import { readBody } from "../lib/body";
 import { conflict, forbidden, invalid, notFound, tooLarge } from "../lib/errors";
@@ -6,7 +6,11 @@ import { scope } from "../lib/ledger";
 import { failOnFields } from "../lib/validate";
 import { newId } from "../lib/crypto";
 import { requireAuth } from "../lib/auth";
-import { addReceipt, addTransaction, addTransfer } from "./transaction";
+import { BALANCE_SQL } from "./account";
+import { payCcBill } from "./cc-bill";
+import { payLoan } from "./loan";
+import { payRecurring } from "./recurring";
+import { addReceipt, addTransaction, addTransfer, editTransactions } from "./transaction";
 
 export const solms = new Hono<AppEnv>();
 
@@ -41,36 +45,121 @@ solms.post("/solms-chat", requireAuth, async (c) => {
   return c.json(await c.get("deps").askSolms({ householdId: hid, userId: uid, userName: who.name, timezone: who.timezone, message, imageId }));
 });
 
-// ------------------------------------------------------------------ /solms-confirm
-// The Confirm button on a proposal card. Only the person Solms proposed it to can press it.
-const ADD = { transaction: addTransaction, transfer: addTransfer, receipt: addReceipt };
-/** When the proposal came without its own words. */
-const SAVED = "Done, it's saved in your Transactions.";
+// ------------------------------------------------------------------ /solms-confirm, /solms-cancel, /solms-swap
+// What the person does with a proposal card. Only the person Solms proposed it to can.
+const SAVE = { transaction: addTransaction, transfer: addTransfer, receipt: addReceipt, recurring: payRecurring, loan: payLoan, cc_bill: payCcBill, edit: editTransactions };
+/** When the proposal came without its own words. King Sol speaks Indonesian unless the person does not. */
+const SAVED = "Titah dilaksanakan, sudah tercatat.";
+const DROPPED = "Baiklah, tidak jadi dicatat.";
+const DROPPED_EN = "As you wish, nothing saved.";
+/** Where his line wants the money that is left. */
+const LEFT = "{balance}";
+
+/** "Rp 1.250.000", cents only when there are some. Neither the sign nor the space breaks, so a figure stays in one piece. */
+const rupiah = (n: number) => `${n < 0 ? "-\u2060" : ""}Rp\u00a0${Math.abs(n).toLocaleString("id-ID", { maximumFractionDigits: 2 })}`;
+
+/**
+ * His line with what the account has left after saving, in bold (`**`). The account is the one paid from, or the one
+ * money came into; on a credit card the figure is what is left of its limit. A line without a place for it gets one more sentence.
+ */
+async function withBalance(c: Context<AppEnv>, payload: Record<string, unknown>, line: string): Promise<string> {
+  const { db, hid } = scope(c);
+  const id = payload.from_account_id ?? payload.account_id;
+  const account = await db
+    .prepare(`SELECT a.name, a.type, a.credit_limit, ${BALANCE_SQL} AS balance FROM app_financial_account a WHERE a.household_id = ? AND a.id = ?`)
+    .bind(hid, id)
+    .first<{ name: string; type: string; credit_limit: number | null; balance: number }>();
+  if (!account) return line.replaceAll(LEFT, "").trim();
+  const card = account.type === "credit_card";
+  // A card's balance is negative by what is used.
+  const left = card ? Math.round(((account.credit_limit ?? 0) + account.balance) * 100) / 100 : account.balance;
+  const figure = `**${rupiah(left)}**`;
+  if (line.includes(LEFT)) return line.replaceAll(LEFT, figure);
+  return `${line} ${card ? "Sisa limit" : "Sisa saldo"} ${account.name}: ${figure}.`;
+}
+
+type Proposed = { id: string; kind: keyof typeof SAVE; payload: string; card: string; status: string };
+
+/** Their own proposal, still waiting. */
+async function waiting(c: Context<AppEnv>, body: Record<string, unknown>): Promise<Proposed> {
+  const { db, hid, uid } = scope(c);
+  const found = await db
+    .prepare("SELECT id, kind, payload, card, status FROM agent_proposal WHERE id = ? AND household_id = ? AND user_id = ?")
+    .bind(typeof body.id === "string" ? body.id : "", hid, uid)
+    .first<Proposed>();
+  if (!found) throw notFound("Proposal not found");
+  if (found.status !== "pending") throw conflict("proposal_closed", "This proposal can no longer be changed");
+  return found;
+}
+
+/**
+ * Decides a proposal and writes what was said into the chat he is in, so the history and his own memory have it.
+ * Each statement runs only when the one before it changed something: a refused payment leaves the card waiting.
+ */
+function decideStmts(c: Context<AppEnv>, id: string, status: "confirmed" | "cancelled", said: unknown, reply: string) {
+  const { db, hid, uid } = scope(c);
+  const say = (role: "user" | "assistant", content: string) =>
+    db
+      .prepare(
+        `INSERT INTO agent_short_term_memory (household_id, user_id, session_id, part_id, role, content)
+         SELECT household_id, user_id, session_id, part_id, ?, ? FROM agent_short_term_memory
+          WHERE household_id = ? AND user_id = ? AND changes() > 0 ORDER BY id DESC LIMIT 1`,
+      )
+      .bind(role, content, hid, uid);
+  // What they typed instead of pressing the button, when they did.
+  const typed = typeof said === "string" ? said.trim().slice(0, 100) : "";
+  return [
+    db.prepare("UPDATE agent_proposal SET status = ?, decided_at = unixepoch() WHERE id = ? AND changes() > 0").bind(status, id),
+    ...(typed ? [say("user", typed)] : []),
+    say("assistant", reply),
+  ];
+}
 
 solms.post("/solms-confirm", requireAuth, async (c) => {
   const body = await readBody(c);
-  const { db, hid, uid } = scope(c);
-  const found = await db
-    .prepare("SELECT id, kind, payload, status FROM agent_proposal WHERE id = ? AND household_id = ? AND user_id = ?")
-    .bind(typeof body.id === "string" ? body.id : "", hid, uid)
-    .first<{ id: string; kind: keyof typeof ADD; payload: string; status: string }>();
-  if (!found) throw notFound("Proposal not found");
-  if (found.status !== "pending") throw conflict("proposal_closed", "This proposal can no longer be confirmed");
+  const found = await waiting(c, body);
   c.set("viaSolms", true);
-  // Decided in the same batch as the money: a second press is refused by the database and saves nothing.
-  const decide = db.prepare("UPDATE agent_proposal SET status = 'confirmed', decided_at = unixepoch() WHERE id = ?").bind(found.id);
   const { done_message, ...payload } = JSON.parse(found.payload) as Record<string, unknown>;
-  const reply = typeof done_message === "string" && done_message ? done_message : SAVED;
-  // Solms' answer joins the chat he is in, so the history and his own memory have it.
-  const say = db
-    .prepare(
-      `INSERT INTO agent_short_term_memory (household_id, user_id, session_id, part_id, role, content)
-       SELECT household_id, user_id, session_id, part_id, 'assistant', ? FROM agent_short_term_memory
-        WHERE household_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1`,
-    )
-    .bind(reply, hid, uid);
-  const saved = await ADD[found.kind](c, payload, [decide, say]);
-  return c.json({ ...(await saved.json<object>()), reply }, 201);
+  const line = typeof done_message === "string" && done_message ? done_message : SAVED;
+  // Decided in the same batch as the money: a second press is refused by the database and saves nothing.
+  const saved = await SAVE[found.kind](c, payload, decideStmts(c, found.id, "confirmed", body.said, line));
+  const made = await saved.json<{ receipt_id?: string }>();
+  // What is left is only known now: the line in the chat gets it too.
+  const reply = await withBalance(c, payload, line);
+  const { db, hid, uid } = scope(c);
+  await db.batch([
+    db
+      .prepare("UPDATE agent_short_term_memory SET content = ? WHERE id = (SELECT max(id) FROM agent_short_term_memory WHERE household_id = ? AND user_id = ? AND role = 'assistant' AND content = ?)")
+      .bind(reply, hid, uid, line),
+    ...(made.receipt_id ? [db.prepare("UPDATE agent_proposal SET card = json_set(card, '$.receipt_id', ?) WHERE id = ?").bind(made.receipt_id, found.id)] : []),
+  ]);
+  return c.json({ ...made, reply }, 201);
+});
+
+solms.post("/solms-cancel", requireAuth, async (c) => {
+  const body = await readBody(c);
+  const found = await waiting(c, body);
+  // Answered in the language they said no in.
+  const reply = /^(no|never ?mind|cancel|drop)/i.test(typeof body.said === "string" ? body.said.trim() : "") ? DROPPED_EN : DROPPED;
+  const [first, ...rest] = decideStmts(c, found.id, "cancelled", body.said, reply);
+  const { db } = scope(c);
+  // There is no money statement before it here, so one that changes a row stands in.
+  await db.batch([db.prepare("UPDATE agent_proposal SET message_id = message_id WHERE id = ? AND status = 'pending'").bind(found.id), first!, ...rest]);
+  return c.json({ reply });
+});
+
+/** Turns a waiting transfer around: the money goes the other way. */
+solms.post("/solms-swap", requireAuth, async (c) => {
+  const found = await waiting(c, await readBody(c));
+  if (found.kind !== "transfer") throw conflict("not_a_transfer", "Only a transfer can be swapped");
+  const payload = JSON.parse(found.payload) as Record<string, unknown>;
+  const card = JSON.parse(found.card) as Record<string, unknown>;
+  const flip = (o: Record<string, unknown>, a: string, b: string) => ([o[a], o[b]] = [o[b], o[a]]);
+  flip(payload, "from_account_id", "to_account_id");
+  flip(card, "account", "to_account");
+  flip(card, "account_icon", "to_account_icon");
+  await c.env.DB.prepare("UPDATE agent_proposal SET payload = ?, card = ? WHERE id = ? AND status = 'pending'").bind(JSON.stringify(payload), JSON.stringify(card), found.id).run();
+  return c.json({ proposal: { ...card, id: found.id, status: "pending" } });
 });
 
 // ------------------------------------------------------------------ /solms-image

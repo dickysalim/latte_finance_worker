@@ -6,8 +6,8 @@ import { requireAuth } from "../lib/auth";
 import { newId } from "../lib/crypto";
 import { runBatch } from "../lib/accounts";
 import { amountError, entryNameError, failOnFields, isMoney } from "../lib/validate";
-import { addMonths, cycleOf, isRealDate, loanSchedule } from "../lib/dates";
-import { calendarOf, categoryType, guardedTransactionStmt, insertStmt, nameUsed, requireAccount, requireRow, scope, sent, trimmed, updateStmt, type Scope } from "../lib/ledger";
+import { addMonths, dueIn, isRealDate, loanSchedule } from "../lib/dates";
+import { askedCycle, calendarOf, categoryType, guardedTransactionStmt, insertStmt, nameUsed, requireAccount, requireRow, scope, sent, trimmed, updateStmt, type Scope } from "../lib/ledger";
 
 export const loan = new Hono<AppEnv>();
 
@@ -95,6 +95,7 @@ loan.post("/loan-update", requireAuth, async (c) => {
   const body = await readBody(c);
   const s = scope(c);
   const found = await requireRow<Row>(s, TABLE, body.id, GONE);
+  const paidHere = await payments(s, found.id);
   const keep = <T>(v: unknown, old: T) => (sent(v) ? v : old);
   const values = {
     name: sent(body.name) ? trimmed(body.name) : found.name,
@@ -105,10 +106,10 @@ loan.post("/loan-update", requireAuth, async (c) => {
     payment_day: keep(body.payment_day, dayOf(found)),
   };
   check(values);
-  const paidHere = await payments(s, found.id);
   if ((values.total_terms as number) < (values.terms_paid_offset as number) + paidHere) {
     throw conflict("loan_terms", "Fewer terms than already paid");
   }
+  if (found.terms_paid_offset + paidHere >= found.total_terms) throw conflict("loan_paid", "Fully paid, it cannot be changed");
   if (sent(body.category_id) && body.category_id !== found.category_id) await requireExpense(s, body.category_id);
   if (sent(body.account_id) && body.account_id !== found.account_id) await requireAccount(s, body.account_id);
   if (await nameUsed(s, TABLE, values.name, found.id)) throw conflict("loan_name_taken", "Loan name already used");
@@ -133,10 +134,11 @@ loan.post("/loan-delete", requireAuth, async (c) => {
 
 // ------------------------------------------------------------------ /loan-list
 export async function listLoans(c: Context<AppEnv>) {
-  await readBody(c, true);
+  const body = await readBody(c, true);
   const s = scope(c);
   const { today, startDay } = await calendarOf(s);
-  const cycle = cycleOf(today, startDay);
+  // `date` looks at the cycle holding it: `paid` and `cycle_due` are that cycle's.
+  const { cycle } = askedCycle(body.date, today, startDay);
   const result = await s.db
     .prepare(
       `SELECT l.id, l.name, l.account_id, l.category_id, l.interest_rate, l.monthly_payment_amount, l.total_terms, l.terms_paid_offset, l.start_date, l.payment_day,
@@ -166,6 +168,7 @@ export async function listLoans(c: Context<AppEnv>) {
       paid_amount: Math.round((l.terms_paid_offset * l.monthly_payment_amount + paid_here) * 100) / 100,
       paid: l.paid === 1,
       due_date,
+      cycle_due: dueIn(cycle, day),
       terms_missed,
     };
   });
@@ -174,8 +177,8 @@ export async function listLoans(c: Context<AppEnv>) {
 loan.post("/loan-list", requireAuth, listLoans);
 
 // ------------------------------------------------------------------ /loan-pay
-loan.post("/loan-pay", requireAuth, async (c) => {
-  const body = await readBody(c);
+/** `also` is saved in the same batch. A refused payment saves nothing, so its statements must look at `changes()`. */
+export async function payLoan(c: Context<AppEnv>, body: Record<string, unknown>, also: D1PreparedStatement[] = []) {
   const s = scope(c);
   const found = await requireRow<Row>(s, TABLE, body.loan_id, GONE);
   const date = body.date ?? (await calendarOf(s)).today;
@@ -199,9 +202,11 @@ loan.post("/loan-pay", requireAuth, async (c) => {
         "(SELECT COUNT(*) FROM app_transaction WHERE household_id = ? AND ref_type = 'loan' AND ref_id = ? AND is_active = 1) < ?",
         [s.hid, found.id, found.total_terms - found.terms_paid_offset],
       ),
+      ...also,
     ],
     mapDbError,
   );
   if (!saved!.meta.changes) throw conflict("loan_paid_off", "Loan is already fully paid");
   return c.json({ id }, 201);
-});
+}
+loan.post("/loan-pay", requireAuth, async (c) => payLoan(c, await readBody(c)));

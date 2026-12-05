@@ -102,6 +102,13 @@ async function ownAmounts({ db, hid }: Scope) {
   return new Map(found.results.map((o) => [`${o.budget_id} ${o.cycle_month}`, o]));
 }
 
+/** Where a budget stands in the cycle holding `date`: a monthly one goes by whole cycles, a date range by its days. */
+function stateOn(b: { period_type: string; start_date: string; end_date: string | null }, cycle: Cycle, date: string, startDay: number): "upcoming" | "active" | "ended" {
+  if (b.period_type === "date_range") return b.start_date > date ? "upcoming" : b.end_date! < date ? "ended" : "active";
+  if (cycleOf(b.start_date, startDay).start > cycle.start) return "upcoming";
+  return b.end_date && cycleOf(b.end_date, startDay).start < cycle.start ? "ended" : "active";
+}
+
 /** A kept amount only counts for a past cycle; a member's adjustment always counts. */
 function amountIn(b: Row, own: Map<string, Own>, cycle: Cycle, current: Cycle) {
   const o = b.period_type === "monthly_cycle" ? own.get(`${b.id} ${monthOf(cycle)}`) : undefined;
@@ -155,6 +162,8 @@ budget.post("/budget-update", requireAuth, async (c) => {
   if ((["category_id", "group_id", "period_type"] as const).some((k) => sent(body[k]) && body[k] !== found[k])) {
     throw conflict("budget_target_fixed", "The target of a budget cannot change");
   }
+  const { today, startDay } = await calendarOf(s);
+  if (stateOn(found, cycleOf(today, startDay), today, startDay) === "ended") throw conflict("budget_ended", "This budget has ended, it cannot be changed");
   const values = {
     start_date: sent(body.start_date) ? body.start_date : found.start_date,
     // Left out keeps it; null or empty removes it.
@@ -166,7 +175,6 @@ budget.post("/budget-update", requireAuth, async (c) => {
   const keep = [];
   if (found.period_type === "monthly_cycle") {
     const column = found.category_id ? "category_id" : "group_id";
-    const { today, startDay } = await calendarOf(s);
     await refuseShared(s, startDay, column, found[column], values, found.id);
     // A new amount counts from this cycle on: past cycles keep the old one.
     if (values.amount !== found.amount) {
@@ -265,15 +273,9 @@ export async function listBudgets(c: Context<AppEnv>) {
 
   // A monthly budget counts one cycle: this one, or its first when it has not started, or its last when it has ended.
   const rows = found.results.map((b) => {
-    if (b.period_type === "date_range") {
-      const state = b.start_date > (date as string) ? "upcoming" : b.end_date! < (date as string) ? "ended" : "active";
-      return { b, state, window: { start: b.start_date, end: b.end_date! } };
-    }
-    const first = cycleOf(b.start_date, startDay);
-    const last = b.end_date ? cycleOf(b.end_date, startDay) : null;
-    if (first.start > cycle.start) return { b, state: "upcoming", window: first };
-    if (last && last.start < cycle.start) return { b, state: "ended", window: last };
-    return { b, state: "active", window: cycle };
+    const state = stateOn(b, cycle, date as string, startDay);
+    if (b.period_type === "date_range") return { b, state, window: { start: b.start_date, end: b.end_date! } };
+    return { b, state, window: state === "upcoming" ? cycleOf(b.start_date, startDay) : state === "ended" ? cycleOf(b.end_date!, startDay) : cycle };
   });
 
   const own = await ownAmounts(s);

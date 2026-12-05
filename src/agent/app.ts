@@ -13,6 +13,7 @@ import { listCcBills } from "../routes/cc-bill";
 import { listLendBorrow } from "../routes/lend-borrow";
 import { listLoans } from "../routes/loan";
 import { listRecurring } from "../routes/recurring";
+import { listTransactions } from "../routes/transaction";
 
 export function createAgentApp(deps?: Deps) {
   const app = new Hono<AppEnv>();
@@ -57,6 +58,7 @@ export function createAgentApp(deps?: Deps) {
   app.post("/agent/loans", listLoans);
   app.post("/agent/lend-borrow", listLendBorrow);
   app.post("/agent/cc-bills", listCcBills);
+  app.post("/agent/transactions", listTransactions);
 
   handleErrors(app);
   return app;

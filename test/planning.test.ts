@@ -250,10 +250,10 @@ describe("monthly budget dates", () => {
     const next = await h.make("/budget-create", { ...monthly, start_date: "2040-01-01" });
     const list = async () => (await h.call("/budget-list")).json.budgets.map((b: any) => [b.id, b.state, b.end_date]);
     expect(await list()).toEqual([[first, "ended", "2020-06-30"], [next, "upcoming", null]]);
-    expect((await h.call("/budget-update", { id: first, end_date: null })).status).toBe(409);
+    // What has ended stays as it was, also once nothing follows it.
     expect((await h.call("/budget-delete", { id: next })).status).toBe(200);
-    expect((await h.call("/budget-update", { id: first, end_date: null })).status).toBe(200);
-    expect(await list()).toEqual([[first, "active", null]]);
+    expect((await h.call("/budget-update", { id: first, end_date: null })).json.error.code).toBe("budget_ended");
+    expect(await list()).toEqual([[first, "ended", "2020-06-30"]]);
   });
 });
 
@@ -363,5 +363,41 @@ describe("lend and borrow", () => {
     expect(await list(h)).toHaveLength(1);
     // Nothing open uses the account any more.
     expect((await h.call("/account-delete", { id: h.bank })).status).toBe(200);
+  });
+});
+
+describe("a list asked about a past cycle", () => {
+  it("shows what was unpaid then, and refuses a date that is not one", async () => {
+    const h = await household();
+    await h.make("/recurring-create", { name: "Internet", amount: 300_000, recurring_day: 5, category_id: h.category, account_id: h.bank, start_date: "2026-01-01" });
+    const past = (await h.call("/recurring-list", { date: "2026-02-10" })).json.recurring[0];
+    expect(past).toMatchObject({ due_date: "2026-02-05", paid: false, state: "active" });
+    expect((await h.call("/recurring-list", { date: "soon" })).status).toBe(422);
+    await h.make("/loan-create", { name: "Car", monthly_payment_amount: 1000, total_terms: 24, payment_day: 7, category_id: h.category, account_id: h.bank });
+    expect((await h.call("/loan-list", { date: "2026-02-10" })).json.loans[0]).toMatchObject({ cycle_due: "2026-02-07", paid: false });
+  });
+});
+
+describe("finished records", () => {
+  it("cannot be changed: an ended recurring, a paid loan and a paid card bill; the bill list names who paid", async () => {
+    const h = await household();
+    const old = await h.make("/recurring-create", { name: "Old", category_id: h.category, account_id: h.bank, recurring_day: 5, amount: 10, start_date: "2020-01-01", end_date: "2020-03-31" });
+    expect((await h.call("/recurring-update", { id: old, end_date: null })).json.error.code).toBe("recurring_ended");
+    const loan = await h.make("/loan-create", { name: "Done", account_id: h.bank, category_id: h.category, monthly_payment_amount: 10, total_terms: 1, payment_day: 10 });
+    expect((await h.call("/loan-pay", { loan_id: loan })).status).toBe(201);
+    expect((await h.call("/loan-update", { id: loan, name: "Again" })).json.error.code).toBe("loan_paid");
+    const card = await h.make("/account-create", { name: "Visa", type: "credit_card", credit_limit: 5000, bill_day: 0 });
+    const bill = await h.make("/cc-bill-create", { account_id: card, date: "2026-01-20", amount: 100 });
+    expect((await h.call("/cc-bill-list")).json.bills[0].last_paid_from).toBeNull();
+    expect((await h.call("/cc-bill-pay", { bill_id: bill, amount: 100, from_account_id: h.bank })).status).toBe(201);
+    expect((await h.call("/cc-bill-list")).json.bills[0].last_paid_from).toBe(h.bank);
+    expect((await h.call("/cc-bill-update", { id: bill, amount: 200 })).json.error.code).toBe("bill_paid");
+    const lent = await h.make("/lend-borrow-create", { direction: "lend", name: "Loan", person_name: "Bob", amount: 50, date: "2026-01-05", account_id: h.bank });
+    expect((await h.call("/lend-borrow-pay", { id: lent, amount: 50 })).status).toBe(201);
+    expect((await h.call("/lend-borrow-update", { id: lent, name: "Again" })).json.error.code).toBe("settled");
+    const { groups } = (await h.call("/category-list")).json;
+    const used = groups.flatMap((g: any) => g.categories).find((c: any) => c.id === h.category);
+    expect(used.used).toBe(true);
+    expect(groups.every((g: any) => g.has_budget === false)).toBe(true);
   });
 });

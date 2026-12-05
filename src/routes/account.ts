@@ -24,9 +24,14 @@ type AccountRow = {
   icon: string;
 };
 
-// ------------------------------------------------------------------ /account-list
 // balance = active transactions: initial, income, adjust_up, transfer_in, debt_in add; expense, adjust_down, transfer_out, debt_out subtract.
 // On a credit card the initial row is what was already spent, so it subtracts too.
+/** SQL for the balance of the account `a`. */
+export const BALANCE_SQL = `ROUND(COALESCE((SELECT SUM(CASE WHEN t.transaction_type IN ('income', 'adjust_up', 'transfer_in', 'debt_in') OR (t.transaction_type = 'initial' AND a.type <> 'credit_card') THEN t.amount ELSE -t.amount END)
+                      FROM app_transaction t
+                      WHERE t.household_id = a.household_id AND t.account_id = a.id AND t.is_active = 1), 0), 2)`;
+
+// ------------------------------------------------------------------ /account-list
 account.post("/account-list", requireAuth, async (c) => {
   const body = await readBody(c, true);
   const hid = c.get("auth").hid;
@@ -34,9 +39,7 @@ account.post("/account-list", requireAuth, async (c) => {
   const includeDeleted = body.include_deleted === true;
   const result = await c.env.DB.prepare(
     `SELECT a.id, a.name, a.type, a.target_saving, a.credit_limit, a.bill_day, a.is_active, ${ACCOUNT_ICON_SQL} AS icon,
-            ROUND(COALESCE((SELECT SUM(CASE WHEN t.transaction_type IN ('income', 'adjust_up', 'transfer_in', 'debt_in') OR (t.transaction_type = 'initial' AND a.type <> 'credit_card') THEN t.amount ELSE -t.amount END)
-                      FROM app_transaction t
-                      WHERE t.household_id = a.household_id AND t.account_id = a.id AND t.is_active = 1), 0), 2) AS balance
+            ${BALANCE_SQL} AS balance
      FROM app_financial_account a
      WHERE a.household_id = ? AND (a.is_active = 1 OR ?)
      ORDER BY a.name COLLATE NOCASE, a.id`,

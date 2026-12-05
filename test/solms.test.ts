@@ -102,7 +102,50 @@ describe("/solms-confirm", () => {
     const confirm = (id: string, token = u.access) => api("/solms-confirm", { id }, { token });
     return { u, api, newHouseholdUser, accounts, category, propose, confirm };
   }
+  it("puts what is left where his line asks for it, also in the chat, and the limit left on a credit card", async () => {
+    const t = await setup("left@example.com", "lefter");
+    await t.api("/account-create", { name: "Visa", type: "credit_card", icon: "card", credit_limit: 1000000, bill_day: 5 }, { token: t.u.access });
+    const card = await row("SELECT id FROM app_financial_account WHERE household_id = ? AND name = 'Visa'", t.u.household);
+    await run("INSERT INTO agent_short_term_memory (household_id, user_id, session_id, part_id, role, content) VALUES (?, ?, ?, ?, 'user', 'kopi')", t.u.household, t.u.id, crypto.randomUUID(), crypto.randomUUID());
+    const id = await t.propose("transaction", { type: "expense", date: "2026-01-05", name: "Coffee", amount: 25000, category_id: t.category.id, account_id: card.id, done_message: "Tercatat! Sisa limitmu {balance}, ya." });
+    const line = "Tercatat! Sisa limitmu **Rp\u00a0975.000**, ya.";
+    expect((await t.confirm(id)).json.reply).toBe(line);
+    expect((await row("SELECT content FROM agent_short_term_memory WHERE user_id = ? ORDER BY id DESC", t.u.id)).content).toBe(line);
+  });
+
   const made = (hid: string) => rows("SELECT name, created_via_solms FROM app_transaction WHERE household_id = ? ORDER BY name, transaction_type", hid);
+
+  it("changes saved records only on Confirm, all or nothing", async () => {
+    const t = await setup("edit@example.com", "editor");
+    const [bank, cash] = t.accounts;
+    const as = { token: t.u.access };
+    await t.api("/transfer-create", { date: "2026-01-05", name: "Top up", amount: 5000, from_account_id: bank.id, to_account_id: cash.id }, as);
+    const out = await row("SELECT id FROM app_transaction WHERE household_id = ? AND transaction_type = 'transfer_out'", t.u.household);
+    const legs = () => rows("SELECT account_id, amount FROM app_transaction WHERE household_id = ? AND is_active = 1 ORDER BY transaction_type DESC", t.u.household);
+    // Both ends swapped at once.
+    const swap = await t.propose("edit", { account_id: cash.id, updates: [{ id: out.id, amount: 7000, account_id: cash.id, other_account_id: bank.id }] });
+    expect((await t.confirm(swap)).status).toBe(201);
+    expect(await legs()).toEqual([{ account_id: cash.id, amount: 7000 }, { account_id: bank.id, amount: 7000 }]);
+    expect((await t.confirm(swap)).status).toBe(409);
+
+    const bought = await t.propose("receipt", { date: "2026-01-06", account_id: bank.id, vendor_name: "Fresh Mart", items: [{ name: "Milk", amount: 1000, category_id: t.category.id }, { name: "Eggs", amount: 2000, category_id: t.category.id }] });
+    expect((await t.confirm(bought)).status).toBe(201);
+    const items = await rows("SELECT id, name, receipt_id FROM app_transaction WHERE household_id = ? AND receipt_id <> '-' ORDER BY name", t.u.household);
+    const now = () => rows("SELECT name, amount FROM app_transaction WHERE household_id = ? AND receipt_id <> '-' AND is_active = 1 ORDER BY name", t.u.household);
+    const add = { name: "Rice", amount: 3000, category_id: t.category.id, account_id: bank.id, date: "2026-01-06", vendor_name: "Fresh Mart", receipt_id: items[0].receipt_id };
+    // One wrong part and nothing changes.
+    const wrong = await t.propose("edit", { account_id: bank.id, removes: [items[0].id], adds: [{ ...add, amount: -1 }] });
+    expect((await t.confirm(wrong)).status).toBe(422);
+    expect(await now()).toHaveLength(2);
+    const good = await t.propose("edit", { account_id: bank.id, updates: [{ id: items[1].id, amount: 1500 }], removes: [items[0].id], adds: [add] });
+    expect((await t.confirm(good)).status).toBe(201);
+    expect(await now()).toEqual([{ name: "Milk", amount: 1500 }, { name: "Rice", amount: 3000 }]);
+
+    // Another household's record is not found.
+    const o = await setup("edit2@example.com", "editor2");
+    const theirs = await o.propose("edit", { account_id: o.accounts[0].id, updates: [{ id: out.id, amount: 1 }] });
+    expect((await o.confirm(theirs)).status).toBe(404);
+  });
 
   it("saves the money once, only for the person it was proposed to", async () => {
     const t = await setup("confirm@example.com", "confirmer");
@@ -116,7 +159,7 @@ describe("/solms-confirm", () => {
     );
     const first = await t.confirm(id);
     expect(first.status).toBe(201);
-    expect(first.json.reply).toBe("Done, it's saved in your Transactions.");
+    expect(first.json.reply).toBe("Titah dilaksanakan, sudah tercatat. Sisa saldo Bank: **-\u2060Rp\u00a025.000**.");
     expect((await t.confirm(id)).status).toBe(409);
     expect(await rows("SELECT content FROM agent_short_term_memory WHERE user_id = ? ORDER BY id", t.u.id)).toEqual([{ content: "Check it" }, { content: first.json.reply }]);
     expect(await made(t.u.household)).toEqual([{ name: "Coffee", created_via_solms: 1 }]);
@@ -144,6 +187,49 @@ describe("/solms-confirm", () => {
     await run("UPDATE agent_proposal SET status = 'cancelled', decided_at = unixepoch() WHERE id = ?", id);
     await expect(run("UPDATE agent_proposal SET status = 'confirmed' WHERE id = ?", id)).rejects.toThrow("already decided");
     expect((await t.confirm(id)).status).toBe(409);
+  });
+
+  it("pays a recurring item, a loan term and a card bill, and keeps the card waiting when refused", async () => {
+    const t = await setup("pay@example.com", "payer");
+    const [bank] = t.accounts;
+    const make = async (path: string, body: object) => (await t.api(path, body, { token: t.u.access })).json.id as string;
+    const card = await make("/account-create", { name: "Visa", type: "credit_card", credit_limit: 5000000, bill_day: 15 });
+    const rent = await make("/recurring-create", { name: "Rent", start_date: "2026-01-01", recurring_day: 5, amount: 1000, category_id: t.category.id, account_id: bank.id });
+    const car = await make("/loan-create", { name: "Car", monthly_payment_amount: 2000, total_terms: 12, payment_day: 7, category_id: t.category.id, account_id: bank.id });
+    const bill = await make("/cc-bill-create", { account_id: card, date: "2026-01-02", amount: 3000, minimum_payment: 300 });
+    const recurring = await t.propose("recurring", { id: rent, amount: 1000, date: "2026-01-05", account_id: bank.id });
+    const again = await t.propose("recurring", { id: rent, amount: 1000, date: "2026-01-06", account_id: bank.id });
+    expect((await t.confirm(recurring)).status).toBe(201);
+    expect((await t.confirm(again)).json.error.code).toBe("recurring_paid");
+    expect(await row("SELECT status FROM agent_proposal WHERE id = ?", again)).toEqual({ status: "pending" });
+    expect((await t.confirm(await t.propose("loan", { loan_id: car, amount: 2000, date: "2026-01-07", account_id: bank.id }))).status).toBe(201);
+    expect((await t.confirm(await t.propose("cc_bill", { bill_id: bill, amount: 3000, date: "2026-01-08", from_account_id: bank.id }))).status).toBe(201);
+    const over = await t.propose("cc_bill", { bill_id: bill, amount: 1, date: "2026-01-09", from_account_id: bank.id });
+    expect((await t.confirm(over)).status).toBe(409);
+    expect(await row("SELECT status FROM agent_proposal WHERE id = ?", over)).toEqual({ status: "pending" });
+    expect((await made(t.u.household)).map((r) => r.name)).toEqual(["Car", "Credit card payment", "Credit card payment", "Rent"]);
+    const listed = (await t.api("/recurring-list", {}, { token: t.u.access })).json.recurring[0];
+    expect(listed).toMatchObject({ payment_count: 1, average_amount: 1000 });
+  });
+
+  it("cancels or turns around a waiting card, and numbers receipts by vendor and date", async () => {
+    const t = await setup("swap@example.com", "swapper");
+    const [from, to] = t.accounts;
+    await run(
+      "INSERT INTO agent_short_term_memory (household_id, user_id, session_id, part_id, role, content) VALUES (?, ?, ?, ?, 'assistant', 'Check it')",
+      t.u.household, t.u.id, crypto.randomUUID(), crypto.randomUUID(),
+    );
+    const move = await t.propose("transfer", { date: "2026-01-05", name: "Top up", amount: 1000, from_account_id: from.id, to_account_id: to.id });
+    await run("UPDATE agent_proposal SET card = ? WHERE id = ?", JSON.stringify({ account: "Bank", to_account: "Cash" }), move);
+    const swapped = await t.api("/solms-swap", { id: move }, { token: t.u.access });
+    expect(swapped.json.proposal).toMatchObject({ account: "Cash", to_account: "Bank", status: "pending" });
+    expect((await t.api("/solms-cancel", { id: move, said: "never mind" }, { token: t.u.access })).json.reply).toBe("As you wish, nothing saved.");
+    expect((await t.api("/solms-swap", { id: move }, { token: t.u.access })).status).toBe(409);
+    expect((await rows("SELECT role, content FROM agent_short_term_memory WHERE user_id = ? ORDER BY id", t.u.id)).map((r) => r.content)).toEqual(["Check it", "never mind", "As you wish, nothing saved."]);
+    const receipt = { account_id: from.id, date: "2026-12-03", vendor_name: "Fresh Mart", items: [{ name: "Milk", amount: 20, category_id: t.category.id }] };
+    const one = await t.confirm(await t.propose("receipt", receipt));
+    const two = await t.confirm(await t.propose("receipt", receipt));
+    expect([one.json.receipt_id, two.json.receipt_id]).toEqual(["fresh_mart_031226_1", "fresh_mart_031226_2"]);
   });
 
   it("shows the cards with the reply in the history", async () => {
